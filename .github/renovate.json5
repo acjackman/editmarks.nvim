@@ -1,6 +1,8 @@
 {
   // Renovate config. Goal: keep GitHub Actions and the CI toolchain current
-  // with little hands-on work. Mergify (.mergify.yml) merges the PRs.
+  // with little hands-on work. Minor/patch/digest PRs auto-merge via GitHub's
+  // native auto-merge once branch protection's required checks pass
+  // (stylua, test (minimum), test (stable); nightly is not required).
   $schema: "https://docs.renovatebot.com/renovate-schema.json",
   extends: [
     "config:recommended",
@@ -14,8 +16,7 @@
 
   dependencyDashboard: true,
 
-  // Mergify already rebases stale PRs; this keeps Renovate's own diffs current
-  // between rebase passes without fighting Mergify.
+  // Keep PRs current with main so required checks run against the real base.
   rebaseWhen: "behind-base-branch",
 
   reviewers: ["acjackman"],
@@ -51,6 +52,11 @@
       description: "Neovim v0.10.4 in the CI matrix is the minimum supported version. No manager extracts it today; this guards against one starting to.",
       matchPackageNames: ["neovim/neovim", "neovim"],
       enabled: false,
+    },
+    {
+      description: "Auto-merge non-major updates once required checks pass. Majors wait for manual review.",
+      matchUpdateTypes: ["minor", "patch"],
+      automerge: true,
     },
     {
       description: "Group every GitHub Actions digest refresh into one PR and auto-merge it. Real version bumps still get individual PRs via the rules above.",
