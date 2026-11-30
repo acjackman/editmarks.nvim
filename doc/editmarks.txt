@@ -1,0 +1,209 @@
+*editmarks.txt*  Plain-text suggestions and track changes (scimax editmarks)
+
+==============================================================================
+CONTENTS                                                   *editmarks-contents*
+
+  1. Introduction ........................... |editmarks-intro|
+  2. Syntax ................................. |editmarks-syntax|
+  3. Setup .................................. |editmarks-setup|
+  4. Mappings ............................... |editmarks-mappings|
+  5. Reviewing .............................. |editmarks-review|
+  6. Diagnostics and code actions ........... |editmarks-diagnostics|
+  7. Commands ............................... |editmarks-commands|
+  8. Configuration .......................... |editmarks-config|
+  9. Lua API ................................ |editmarks-api|
+ 10. Highlights ............................. |editmarks-highlights|
+
+==============================================================================
+1. INTRODUCTION                                               *editmarks-intro*
+
+editmarks.nvim highlights, accepts and rejects scimax-style editmarks, inline
+suggestions written in the text itself. It is built for Org files but works
+in any filetype listed in |editmarks-config| `filetypes`.
+
+Marks are also published as |vim.diagnostic| entries and offered as code
+actions by a small in-process language server, so the usual diagnostic and
+LSP tooling reaches them.
+
+Requires Neovim 0.10 or later. `:Editmarks list-dir` needs ripgrep. Run
+`:checkhealth editmarks` to check the setup.
+
+==============================================================================
+2. SYNTAX                                                    *editmarks-syntax*
+
+  Mark        Syntax              Accept          Reject ~
+  Insertion   @@+text+@@          keeps text      removes it
+  Deletion    @@-text-@@          removes it      keeps text
+  Comment     @@>comment<@@       removes it      removes it
+  Typo        @@~old|new~@@       new             old
+
+Marks do not nest, and may span lines but not blank lines. Org export
+snippets such as `@@html:<b>@@` are never read as marks. By convention an
+author goes inside a comment: `@@>(Author: X) note<@@`.
+
+CriticMarkup (`{++ ++}`, `{-- --}`, `{>> <<}`, `{~~ ~> ~~}`, `{== ==}`) is
+read when `formats` includes "critic". It is off by default because it
+collides with Org emphasis.
+
+==============================================================================
+3. SETUP                                                      *editmarks-setup*
+
+Calling `setup()` is optional: the plugin attaches to the configured
+filetypes with the defaults. With lazy.nvim: >lua
+
+  {
+    dir = "~/dev/jackman/editmarks.nvim",
+    ft = "org",
+    cmd = "Editmarks",
+    opts = {},
+  }
+<
+==============================================================================
+4. MAPPINGS                                                *editmarks-mappings*
+
+Every action is a |<Plug>| mapping. With `default_mappings = true` (the
+default) attached buffers also get buffer-local keys under `prefix`
+(`<LocalLeader>e`) that point at them:
+
+  Key        Mode  <Plug> mapping                 Action ~
+  <prefix>a  n     <Plug>(editmarks-accept)       accept mark, |.| repeats
+  <prefix>r  n     <Plug>(editmarks-reject)       reject mark, |.| repeats
+  <prefix>a  x     <Plug>(editmarks-accept)       accept marks in selection
+  <prefix>r  x     <Plug>(editmarks-reject)       reject marks in selection
+  <prefix>n  n     <Plug>(editmarks-next)         next mark
+  <prefix>p  n     <Plug>(editmarks-prev)         previous mark
+  <prefix>e  n     <Plug>(editmarks-review)       review loop
+  <prefix>A  n     <Plug>(editmarks-accept-all)   accept all in buffer
+  <prefix>R  n     <Plug>(editmarks-reject-all)   reject all in buffer
+  <prefix>l  n     <Plug>(editmarks-list)         marks to quickfix
+  <prefix>i  n, x  <Plug>(editmarks-insert)       insertion at cursor / wrap
+  <prefix>c  n, x  <Plug>(editmarks-comment)      comment at cursor / wrap
+  <prefix>d  n, x  <Plug>(editmarks-delete)       deletion operator / wrap
+  <prefix>t  n, x  <Plug>(editmarks-typo)         typo operator / wrap
+
+`next_key` and `prev_key` map extra keys to next/prev mark (off by default;
+|]d| and |[d| reach marks as diagnostics).
+
+To choose your own keys, set `default_mappings = false` and map the <Plug>
+mappings, for example in a lazy.nvim spec: >lua
+
+  keys = {
+    { "<localleader>ea", "<Plug>(editmarks-accept)", ft = "org", desc = "Accept mark" },
+    { "<localleader>er", "<Plug>(editmarks-reject)", ft = "org", desc = "Reject mark" },
+  },
+<
+which-key users can name the group in their which-key spec: >lua
+
+  { "<localleader>e", group = "editmarks" }
+<
+==============================================================================
+5. REVIEWING                                                 *editmarks-review*
+
+Accept or reject a mark once, then press |.| for each further mark: the
+mapping moves to the next mark afterwards (`advance = true`). Use
+<prefix>n to skip one. Each step is its own undo.
+
+`:Editmarks review` (<prefix>e) moves to the next mark and opens which-key's
+menu for `prefix` in loop mode, so single keys act on mark after mark until
+<Esc>. Needs which-key.nvim v3.
+
+==============================================================================
+6. DIAGNOSTICS AND CODE ACTIONS                         *editmarks-diagnostics*
+
+Each mark is one diagnostic with source "editmarks" and code set to its
+kind. The namespace is `require("editmarks").diagnostic_namespace`; it shows
+signs only by default (see `diagnostics.config`). Marks of one buffer: >vim
+
+  :lua vim.diagnostic.setqflist({ namespace = require("editmarks").diagnostic_namespace })
+<
+With `lsp = true` a language server named "editmarks" runs inside Neovim and
+offers "Accept …" / "Reject …" quickfix actions for marks under the cursor,
+and "Accept all editmarks (N)" / "Reject all editmarks (N)" source actions,
+through |vim.lsp.buf.code_action()|.
+
+==============================================================================
+7. COMMANDS                                                *editmarks-commands*
+
+                                                                  *:Editmarks*
+:[range]Editmarks accept [kinds]    Accept mark under cursor, or in range.
+:[range]Editmarks reject [kinds]    Reject mark under cursor, or in range.
+:Editmarks accept-all [kinds]       Accept every mark in the buffer.
+:Editmarks reject-all [kinds]       Reject every mark in the buffer.
+:Editmarks next / prev              Jump to the next / previous mark.
+:Editmarks review                   Review loop, see |editmarks-review|.
+:Editmarks list [kinds]             Marks of the buffer to quickfix.
+:Editmarks list-dir [kinds] [dir]   Marks of every `dir_globs` file under
+                                    dir (default: cwd) to quickfix.
+:[range]Editmarks insert [text]     Insertion at cursor, or wrap selection.
+:[range]Editmarks comment [text]    Comment at cursor, or wrap selection.
+:Editmarks delete                   Wrap last selection as a deletion.
+:Editmarks typo [new]               Wrap last selection as a typo.
+
+[kinds] are any of typo, comment, insert, delete (plurals and insertion /
+deletion also work). Without them every kind is included.
+
+==============================================================================
+8. CONFIGURATION                                             *editmarks-config*
+
+Defaults: >lua
+
+  require("editmarks").setup({
+    filetypes = { "org" },
+    formats = { "universal" },       -- add "critic" for CriticMarkup
+    create_format = "universal",
+    highlight = true,
+    conceal = false,                 -- hide delimiters if 'conceallevel' > 0
+    priority = 200,                  -- extmark priority
+    default_mappings = true,
+    prefix = "<LocalLeader>e",       -- also the review loop's which-key prefix
+    next_key = false,
+    prev_key = false,
+    advance = true,                  -- accept/reject keys move to next mark
+    lsp = true,
+    diagnostics = {
+      enabled = true,
+      severity = vim.diagnostic.severity.HINT, -- or a table keyed by kind
+      config = { underline = false, virtual_text = false, signs = true, severity_sort = true },
+    },
+    author = nil,
+    author_format = "(Author: %s) ",
+    open_quickfix = true,
+    dir_globs = { "*.org" },
+  })
+<
+==============================================================================
+9. LUA API                                                      *editmarks-api*
+
+All in `require("editmarks")`:
+
+  accept() / reject()               mark under cursor; true if one was found
+  accept_range(l1, l2, kinds?)      marks in lines l1..l2
+  reject_range(l1, l2, kinds?)
+  accept_all(kinds?) / reject_all(kinds?)
+  next() / prev() / advance()
+  insert(text?) / comment(text?)
+  operator(kind)                    expression mapping, returns "g@"
+  repeatable(action)                expression mapping, returns "g@l"
+  wrap_visual(kind, { replacement? })
+  review()
+  list(bufnr?, kinds?) / list_dir(dir?, kinds?)
+  marks(bufnr?) / attach(bufnr?) / refresh(bufnr?)
+  namespace / diagnostic_namespace
+
+`kind` is "insert", "delete", "typo" or "comment".
+
+==============================================================================
+10. HIGHLIGHTS                                           *editmarks-highlights*
+
+  EditmarkInsert      insertions
+  EditmarkDelete      deletions
+  EditmarkComment     comments
+  EditmarkTypo        typo delimiters and separator
+  EditmarkTypoOld     typo old text
+  EditmarkTypoNew     typo new text
+  EditmarkHighlight   CriticMarkup highlights
+  EditmarkIgnore      nocombine layer stopping attributes from underneath
+
+All are defined with `default`, so colourschemes override them.
+
+ vim:tw=78:ts=8:ft=help:norl:

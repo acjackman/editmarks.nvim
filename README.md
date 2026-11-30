@@ -31,7 +31,8 @@ Features:
   quickfix list.
 
 Requires Neovim ≥ 0.10. `:Editmarks list-dir` needs
-[ripgrep](https://github.com/BurntSushi/ripgrep).
+[ripgrep](https://github.com/BurntSushi/ripgrep). `:checkhealth editmarks`
+checks the setup; `:h editmarks` has the full documentation.
 
 ## Syntax
 
@@ -78,29 +79,50 @@ With [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 ## Keymaps
 
-Buffer-local, in attached buffers. `<prefix>` is `<LocalLeader>e` by default
-(the second letter follows scimax's `C-c e …` bindings).
+Every action is a `<Plug>` mapping. With `default_mappings = true` (the
+default), attached buffers also get buffer-local keys under `<prefix>`
+(`<LocalLeader>e`) pointing at them; org.nvim maps nothing there.
 
-| Mapping              | Mode | Action                                        |
-| -------------------- | ---- | --------------------------------------------- |
-| `<prefix>a`          | n, x | Accept mark under cursor (`.` repeats) / marks in selection |
-| `<prefix>r`          | n, x | Reject mark under cursor (`.` repeats) / marks in selection |
-| `<prefix>n`          | n    | Next mark                                     |
-| `<prefix>p`          | n    | Previous mark                                 |
-| `<prefix>e`          | n    | Review: which-key loop over the prefix        |
-| `<prefix>A`          | n    | Accept all marks in the buffer                |
-| `<prefix>R`          | n    | Reject all marks in the buffer                |
-| `<prefix>i`          | n, x | Insertion at cursor (Insert mode) / wrap      |
-| `<prefix>c`          | n, x | Comment at cursor (Insert mode) / wrap        |
-| `<prefix>d`          | n, x | Deletion: operator (`<prefix>diw`) / wrap     |
-| `<prefix>t`          | n, x | Typo: operator / wrap; prompts for new text   |
-| `<prefix>l`          | n    | List marks in the quickfix list               |
+| Key         | Mode | `<Plug>` mapping               | Action                              |
+| ----------- | ---- | ------------------------------ | ----------------------------------- |
+| `<prefix>a` | n, x | `<Plug>(editmarks-accept)`     | Accept mark (`.` repeats) / selection |
+| `<prefix>r` | n, x | `<Plug>(editmarks-reject)`     | Reject mark (`.` repeats) / selection |
+| `<prefix>n` | n    | `<Plug>(editmarks-next)`       | Next mark                           |
+| `<prefix>p` | n    | `<Plug>(editmarks-prev)`       | Previous mark                       |
+| `<prefix>e` | n    | `<Plug>(editmarks-review)`     | Review: which-key loop over the prefix |
+| `<prefix>A` | n    | `<Plug>(editmarks-accept-all)` | Accept all marks in the buffer      |
+| `<prefix>R` | n    | `<Plug>(editmarks-reject-all)` | Reject all marks in the buffer      |
+| `<prefix>i` | n, x | `<Plug>(editmarks-insert)`     | Insertion at cursor / wrap          |
+| `<prefix>c` | n, x | `<Plug>(editmarks-comment)`    | Comment at cursor / wrap            |
+| `<prefix>d` | n, x | `<Plug>(editmarks-delete)`     | Deletion: operator (`<prefix>diw`) / wrap |
+| `<prefix>t` | n, x | `<Plug>(editmarks-typo)`       | Typo: operator / wrap; prompts for new text |
+| `<prefix>l` | n    | `<Plug>(editmarks-list)`       | List marks in the quickfix list     |
+
+To pick your own keys, turn the defaults off and bind the `<Plug>` mappings
+in your lazy.nvim spec, so they show in `:Lazy` and which-key:
+
+```lua
+{
+  dir = "~/dev/jackman/editmarks.nvim",
+  ft = "org",
+  cmd = "Editmarks",
+  opts = { default_mappings = false },
+  keys = {
+    { "<localleader>ea", "<Plug>(editmarks-accept)", ft = "org", desc = "Accept mark" },
+    { "<localleader>er", "<Plug>(editmarks-reject)", ft = "org", desc = "Reject mark" },
+    { "<localleader>en", "<Plug>(editmarks-next)", ft = "org", desc = "Next mark" },
+    { "<localleader>ee", "<Plug>(editmarks-review)", ft = "org", desc = "Review marks" },
+  },
+}
+```
+
+which-key users can label the group in their which-key spec:
+`{ "<localleader>e", group = "editmarks" }`.
 
 There are no mark-only jump keys by default: marks are diagnostics, so use
 your diagnostic navigation (`]d` / `[d` in Neovim ≥ 0.11 and LazyVim). Set
 `next_key = "]e"`, `prev_key = "[e"` (or any keys) for jumps that skip other
-diagnostics. org.nvim maps nothing under `<LocalLeader>e`. Set
-`default_mappings = false` to map the Lua API yourself.
+diagnostics.
 
 ## Code actions (language server)
 
@@ -145,7 +167,9 @@ step is its own undo.
 `<prefix>e` (or `:Editmarks review`) moves to the next mark and opens
 [which-key](https://github.com/folke/which-key.nvim)'s menu for the prefix
 in loop mode ("hydra"): the menu stays open, so `a`, `r`, `n`, `p` act on
-mark after mark until `<Esc>`. Needs which-key v3 (LazyVim ships it).
+mark after mark until `<Esc>`. Needs which-key v3 (LazyVim ships it). The
+loop opens on `prefix`, so with your own keys set `prefix` to their common
+prefix.
 
 ## Commands
 
@@ -188,7 +212,7 @@ require("editmarks").setup({
   conceal = false,                  -- hide delimiters when conceallevel > 0
   priority = 200,                   -- extmark priority (org.nvim uses ≤ 150)
   default_mappings = true,
-  prefix = "<LocalLeader>e",
+  prefix = "<LocalLeader>e",       -- default keys; review loop prefix
   next_key = false,                 -- e.g. "]e" for mark-only jumps
   advance = true,                   -- <prefix>a/r move to the next mark
   prev_key = false,
@@ -209,7 +233,8 @@ require("editmarks").setup({
 Lua API: `accept()`, `reject()`, `accept_range(l1, l2)`,
 `reject_range(l1, l2)`, `accept_all()`, `reject_all()`, `next()`, `prev()`,
 `insert(text?)`, `comment(text?)`, `operator(kind)` (expression mapping,
-returns `g@`), `wrap_visual(kind, { replacement? })`, `list(bufnr?)`,
+returns `g@`), `repeatable(action)` (expression mapping, returns `g@l`),
+`review()`, `wrap_visual(kind, { replacement? })`, `list(bufnr?)`,
 `list_dir(dir?)`, `marks(bufnr?)`, `attach(bufnr?)`, `refresh(bufnr?)`.
 `kind` is `insert`, `delete`, `typo` or `comment`.
 

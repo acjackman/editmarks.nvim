@@ -21,6 +21,8 @@ end
 set_default_hl()
 vim.api.nvim_create_autocmd("ColorScheme", { group = group, callback = set_default_hl })
 
+require("editmarks.keymaps").define_plugs()
+
 vim.api.nvim_create_autocmd("FileType", {
   group = group,
   callback = function(ev)

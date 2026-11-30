@@ -709,49 +709,6 @@ end
 
 -- Setup -----------------------------------------------------------------------
 
-local function set_mappings(bufnr)
-  local function map(mode, lhs, rhs, desc, opts)
-    if not lhs or lhs == "" then
-      return
-    end
-    vim.keymap.set(mode, lhs, rhs, vim.tbl_extend("force", { buffer = bufnr, silent = true, desc = desc }, opts or {}))
-  end
-  local p = M.config.prefix
-  map("n", M.config.next_key, M.next, "Editmarks: next mark")
-  map("n", M.config.prev_key, M.prev, "Editmarks: previous mark")
-  map("n", p .. "a", function()
-    return M.repeatable("accept")
-  end, "Editmarks: accept mark (. repeats)", { expr = true })
-  map("n", p .. "r", function()
-    return M.repeatable("reject")
-  end, "Editmarks: reject mark (. repeats)", { expr = true })
-  map("n", p .. "n", M.next, "Editmarks: next mark")
-  map("n", p .. "p", M.prev, "Editmarks: previous mark")
-  map("n", p .. "e", M.review, "Editmarks: review (which-key loop)")
-  map("x", p .. "a", ":Editmarks accept<CR>", "Editmarks: accept marks in selection")
-  map("x", p .. "r", ":Editmarks reject<CR>", "Editmarks: reject marks in selection")
-  map("n", p .. "A", M.accept_all, "Editmarks: accept all")
-  map("n", p .. "R", M.reject_all, "Editmarks: reject all")
-  map("n", p .. "l", M.list, "Editmarks: list marks (quickfix)")
-  map("n", p .. "i", function()
-    M.insert()
-  end, "Editmarks: insert insertion at cursor")
-  map("n", p .. "c", function()
-    M.comment()
-  end, "Editmarks: insert comment at cursor")
-  map("n", p .. "d", function()
-    return M.operator("delete")
-  end, "Editmarks: mark deletion (operator)", { expr = true })
-  map("n", p .. "t", function()
-    return M.operator("typo")
-  end, "Editmarks: mark typo (operator)", { expr = true })
-  for key, kind in pairs({ i = "insert", d = "delete", t = "typo", c = "comment" }) do
-    map("x", p .. key, function()
-      M.wrap_visual(kind)
-    end, "Editmarks: mark selection as " .. kind)
-  end
-end
-
 --- Enable highlighting and mappings for a buffer. Called automatically for
 --- the configured filetypes; call directly to attach any other buffer.
 function M.attach(bufnr)
@@ -769,11 +726,7 @@ function M.attach(bufnr)
   })
   M.refresh(bufnr)
   if M.config.default_mappings then
-    set_mappings(bufnr)
-    -- Name the prefix group in which-key, if it is installed and loaded.
-    if package.loaded["which-key"] then
-      pcall(require("which-key").add, { { M.config.prefix, group = "editmarks", buffer = bufnr } })
-    end
+    require("editmarks.keymaps").set_defaults(bufnr, M.config)
   end
   if M.config.lsp then
     require("editmarks.lsp").attach(bufnr)

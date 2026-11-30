@@ -744,6 +744,49 @@ describe("editmarks", function()
       assert.is_true(vim.fn.maparg("]e", "n") ~= "")
     end)
 
+    it("points the default keys at <Plug> mappings", function()
+      set_buf({ "@@+a+@@" })
+      vim.bo.filetype = "org"
+      assert.are.equal("<Plug>(editmarks-accept)", vim.fn.maparg("\\ea", "n"))
+      assert.are.equal("<Plug>(editmarks-typo)", vim.fn.maparg("\\et", "x"))
+    end)
+
+    it("defines <Plug> mappings that work without the defaults", function()
+      em.setup({ default_mappings = false })
+      set_buf({ "a @@+b+@@ @@-c-@@" })
+      vim.bo.filetype = "org"
+      assert.are.equal("", vim.fn.maparg("\\ea", "n"))
+      vim.keymap.set("n", "ga", "<Plug>(editmarks-accept)", { buffer = true })
+      vim.api.nvim_win_set_cursor(0, { 1, 3 })
+      vim.api.nvim_feedkeys("ga", "x", false)
+      assert.are.same({ "a b @@-c-@@" }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+      vim.api.nvim_feedkeys(".", "x", false)
+      assert.are.same({ "a b " }, vim.api.nvim_buf_get_lines(0, 0, -1, false))
+    end)
+
+    it("runs :checkhealth", function()
+      set_buf({ "@@+a+@@" })
+      vim.bo.filetype = "org"
+      local reports = {}
+      local health = vim.health
+      vim.health = setmetatable({}, {
+        __index = function(_, k)
+          return function(msg)
+            reports[#reports + 1] = k .. ": " .. msg
+          end
+        end,
+      })
+      local ok, err = pcall(require("editmarks.health").check)
+      vim.health = health
+      assert.is_true(ok, err)
+      assert.is_true(vim.iter(reports):any(function(r)
+        return r:find("^ok: .*1 mark%(s%)$") ~= nil
+      end))
+      assert.is_false(vim.iter(reports):any(function(r)
+        return r:find("^error")
+      end))
+    end)
+
     it("respects configured filetypes", function()
       em.setup({ filetypes = { "markdown" } })
       set_buf({ "@@+a+@@" })
