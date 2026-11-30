@@ -14,7 +14,9 @@
   timezone: "Etc/UTC",
   schedule: ["before 6am on monday"],
 
-  dependencyDashboard: true,
+  dependencyDashboard: {
+    enabled: true,
+  },
 
   // Keep PRs current with main so required checks run against the real base.
   rebaseWhen: "behind-base-branch",

@@ -25,8 +25,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # `name` is the stable check name (branch protection, Mergify); bump
-        # `nvim` can change without touching them. Minimum bumped by hand, not Renovate.
+        # `name` is the required check name in branch protection; `nvim` can
+        # change without touching it. Bump the minimum by hand, not via Renovate.
         include:
           - name: minimum
             nvim: v0.10.4
