@@ -31,6 +31,19 @@ vim.api.nvim_create_autocmd("FileType", {
   end,
 })
 
+-- Split arguments after the subcommand into mark kinds and the rest.
+local function kinds_and_rest(em, opts)
+  local kinds, other = {}, {}
+  for _, a in ipairs(vim.list_slice(opts.fargs, 2)) do
+    if em.kind(a) then
+      kinds[#kinds + 1] = em.kind(a)
+    else
+      other[#other + 1] = a
+    end
+  end
+  return kinds, (#other > 0 and table.concat(other, " ") or nil)
+end
+
 local function rest(opts)
   local args = vim.list_slice(opts.fargs, 2)
   return #args > 0 and table.concat(args, " ") or nil
@@ -39,23 +52,23 @@ end
 local subcommands = {
   accept = function(em, opts)
     if opts.range > 0 then
-      em.accept_range(opts.line1, opts.line2)
+      em.accept_range(opts.line1, opts.line2, (kinds_and_rest(em, opts)))
     else
       em.accept()
     end
   end,
   reject = function(em, opts)
     if opts.range > 0 then
-      em.reject_range(opts.line1, opts.line2)
+      em.reject_range(opts.line1, opts.line2, (kinds_and_rest(em, opts)))
     else
       em.reject()
     end
   end,
-  ["accept-all"] = function(em)
-    em.accept_all()
+  ["accept-all"] = function(em, opts)
+    em.accept_all((kinds_and_rest(em, opts)))
   end,
-  ["reject-all"] = function(em)
-    em.reject_all()
+  ["reject-all"] = function(em, opts)
+    em.reject_all((kinds_and_rest(em, opts)))
   end,
   next = function(em)
     em.next()
@@ -63,14 +76,15 @@ local subcommands = {
   prev = function(em)
     em.prev()
   end,
-  list = function(em)
-    em.list()
+  list = function(em, opts)
+    em.list(0, (kinds_and_rest(em, opts)))
   end,
   review = function()
     require("editmarks.review").start()
   end,
   ["list-dir"] = function(em, opts)
-    em.list_dir(rest(opts))
+    local kinds, dir = kinds_and_rest(em, opts)
+    em.list_dir(dir, kinds)
   end,
   -- With a range (from Visual mode) these wrap the last selection;
   -- otherwise insert/comment go at the cursor.
@@ -107,13 +121,24 @@ end, {
   nargs = "+",
   range = true,
   complete = function(arglead, cmdline)
-    if cmdline:match("^%S*Editmarks%s+list%-dir%s+") then
-      return vim.fn.getcompletion(arglead, "dir")
+    local function matching(names)
+      return vim.tbl_filter(function(n)
+        return n:find(arglead, 1, true) == 1
+      end, names)
     end
-    local names = vim.tbl_keys(subcommands)
-    table.sort(names)
-    return vim.tbl_filter(function(n)
-      return n:find(arglead, 1, true) == 1
-    end, names)
+    local sub = cmdline:match("^%S*Editmarks%s+(%S+)%s")
+    if not sub then
+      local names = vim.tbl_keys(subcommands)
+      table.sort(names)
+      return matching(names)
+    end
+    local kinds = matching({ "typo", "comment", "insert", "delete" })
+    if sub == "list-dir" then
+      return vim.list_extend(kinds, vim.fn.getcompletion(arglead, "dir"))
+    end
+    if sub == "list" or sub == "accept-all" or sub == "reject-all" or sub == "accept" or sub == "reject" then
+      return kinds
+    end
+    return {}
   end,
 })

@@ -656,6 +656,58 @@ describe("editmarks", function()
     end)
   end)
 
+  describe("filtering by kind", function()
+    local sample = { "a @@~teh|the~@@ b @@>why?<@@", "@@+new+@@ @@~ect|etc~@@" }
+
+    it("lists only typos", function()
+      em.setup({ open_quickfix = false })
+      set_buf(sample)
+      vim.cmd("Editmarks list typos")
+      local qf = vim.fn.getqflist()
+      assert.are.same(
+        { "typo: teh → the", "typo: ect → etc" },
+        vim.tbl_map(function(i)
+          return i.text
+        end, qf)
+      )
+      assert.is_truthy(vim.fn.getqflist({ title = 1 }).title:find("[typo]", 1, true))
+    end)
+
+    it("accepts only typos, leaving comments to work through", function()
+      set_buf(sample)
+      vim.cmd("Editmarks accept-all typo")
+      assert.are.same({ "a the b @@>why?<@@", "@@+new+@@ etc" }, get_buf())
+    end)
+
+    it("takes several kinds and rejects unknown ones", function()
+      set_buf(sample)
+      assert.are.equal(3, em.reject_all({ "typo", "insertion" }))
+      assert.are.same({ "a teh b @@>why?<@@", " ect" }, get_buf())
+      assert.has_error(function()
+        em.list(0, { "bogus" })
+      end)
+    end)
+
+    it("filters a directory scan", function()
+      if vim.fn.executable("rg") == 0 then
+        pending("rg not installed")
+        return
+      end
+      em.setup({ open_quickfix = false })
+      local dir = vim.fn.tempname()
+      vim.fn.mkdir(dir, "p")
+      vim.fn.writefile(sample, dir .. "/one.org")
+      local items = em.list_dir(dir, { "comment" })
+      assert.are.equal(1, #items)
+      assert.are.equal("comment: why?", items[1].text)
+      vim.fn.delete(dir, "rf")
+    end)
+
+    it("completes kinds after the subcommand", function()
+      assert.are.same({ "typo" }, vim.fn.getcompletion("Editmarks list ty", "cmdline"))
+    end)
+  end)
+
   describe("attaching", function()
     it("attaches org buffers by filetype", function()
       set_buf({ "@@+a+@@" })

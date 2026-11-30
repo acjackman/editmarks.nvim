@@ -149,9 +149,53 @@ local function resolve_at_cursor(action)
   return false
 end
 
+local kind_alias = {
+  insert = "insert",
+  inserts = "insert",
+  insertion = "insert",
+  insertions = "insert",
+  delete = "delete",
+  deletes = "delete",
+  deletion = "delete",
+  deletions = "delete",
+  comment = "comment",
+  comments = "comment",
+  typo = "typo",
+  typos = "typo",
+  highlight = "highlight",
+  highlights = "highlight",
+}
+
+--- Normalise a kind name ("typos", "comments", "deletion", …) or nil.
+function M.kind(name)
+  return kind_alias[(name or ""):lower()]
+end
+
+-- A set of kinds from a list of names, or nil (all kinds) when empty.
+local function kind_set(kinds)
+  if kinds == nil or #kinds == 0 then
+    return nil
+  end
+  local set = {}
+  for _, k in ipairs(kinds) do
+    local norm = M.kind(k)
+    if not norm then
+      error("editmarks: unknown mark kind " .. tostring(k))
+    end
+    set[norm] = true
+  end
+  return set
+end
+
+local function wanted(set, m)
+  return set == nil or set[m.kind] == true
+end
+
 -- Resolve every mark overlapping 1-based lines line1..line2 (whole buffer
--- when nil). Returns the number of marks resolved.
-local function resolve_range(action, line1, line2)
+-- when nil), optionally only marks of the given kinds. Returns the number
+-- of marks resolved.
+local function resolve_range(action, line1, line2, kinds)
+  local set = kind_set(kinds)
   local bufnr = vim.api.nvim_get_current_buf()
   local text, offsets, lines = buf_text(bufnr)
   line1 = line1 or 1
@@ -163,7 +207,7 @@ local function resolve_range(action, line1, line2)
   -- Back to front so earlier offsets stay valid.
   for i = #marks, 1, -1 do
     local mark = marks[i]
-    if mark.from <= to and mark.to >= from then
+    if mark.from <= to and mark.to >= from and wanted(set, mark) then
       apply(bufnr, offsets, text, mark, action)
       n = n + 1
     end
@@ -182,24 +226,25 @@ function M.reject()
   return resolve_at_cursor("reject")
 end
 
---- Accept every mark overlapping 1-based lines line1..line2.
-function M.accept_range(line1, line2)
-  return resolve_range("accept", line1, line2)
+--- Accept every mark overlapping 1-based lines line1..line2 (optionally
+--- only `kinds`, e.g. { "typo" }).
+function M.accept_range(line1, line2, kinds)
+  return resolve_range("accept", line1, line2, kinds)
 end
 
 --- Reject every mark overlapping 1-based lines line1..line2.
-function M.reject_range(line1, line2)
-  return resolve_range("reject", line1, line2)
+function M.reject_range(line1, line2, kinds)
+  return resolve_range("reject", line1, line2, kinds)
 end
 
---- Accept every mark in the buffer.
-function M.accept_all()
-  return resolve_range("accept")
+--- Accept every mark in the buffer (optionally only `kinds`).
+function M.accept_all(kinds)
+  return resolve_range("accept", nil, nil, kinds)
 end
 
---- Reject every mark in the buffer.
-function M.reject_all()
-  return resolve_range("reject")
+--- Reject every mark in the buffer (optionally only `kinds`).
+function M.reject_all(kinds)
+  return resolve_range("reject", nil, nil, kinds)
 end
 
 -- Highlighting --------------------------------------------------------------
@@ -549,14 +594,22 @@ local function set_qf(items, title)
   end
 end
 
---- Put the marks of a buffer in the quickfix list. Returns the items.
-function M.list(bufnr)
+local function title_suffix(kinds)
+  return (kinds and #kinds > 0) and (" [" .. table.concat(kinds, ",") .. "]") or ""
+end
+
+--- Put the marks of a buffer in the quickfix list, optionally only marks of
+--- the given kinds (e.g. { "typo" }). Returns the items.
+function M.list(bufnr, kinds)
   bufnr = bufnr_of(bufnr)
+  local set = kind_set(kinds)
   local items = {}
   for _, m in ipairs(M.marks(bufnr)) do
-    items[#items + 1] = qf_item(m, { bufnr = bufnr })
+    if wanted(set, m) then
+      items[#items + 1] = qf_item(m, { bufnr = bufnr })
+    end
   end
-  set_qf(items, "Editmarks: " .. vim.fn.fnamemodify(vim.api.nvim_buf_get_name(bufnr), ":t"))
+  set_qf(items, "Editmarks: " .. vim.fn.fnamemodify(vim.api.nvim_buf_get_name(bufnr), ":t") .. title_suffix(kinds))
   return items
 end
 
@@ -566,7 +619,8 @@ local rg_patterns = {
 }
 
 --- Marks in a file on disk, as quickfix items.
-function M.file_items(path)
+function M.file_items(path, kinds)
+  local set = kind_set(kinds)
   local ok, lines = pcall(vim.fn.readfile, path)
   if not ok then
     return {}
@@ -574,23 +628,26 @@ function M.file_items(path)
   local text, offsets = text_of(lines)
   local items = {}
   for _, m in ipairs(scan(text)) do
-    local srow, scol = to_pos(offsets, m.from)
-    local erow, ecol = to_pos(offsets, m.to)
-    items[#items + 1] = {
-      filename = path,
-      lnum = srow + 1,
-      col = scol + 1,
-      end_lnum = erow + 1,
-      end_col = ecol + 2,
-      text = parser.describe(text, m),
-    }
+    if wanted(set, m) then
+      local srow, scol = to_pos(offsets, m.from)
+      local erow, ecol = to_pos(offsets, m.to)
+      items[#items + 1] = {
+        filename = path,
+        lnum = srow + 1,
+        col = scol + 1,
+        end_lnum = erow + 1,
+        end_col = ecol + 2,
+        text = parser.describe(text, m),
+      }
+    end
   end
   return items
 end
 
 --- Put the marks of every matching file under `dir` (default: cwd) in the
 --- quickfix list. Uses ripgrep to find candidate files.
-function M.list_dir(dir)
+function M.list_dir(dir, kinds)
+  kind_set(kinds) -- validate before running rg
   dir = vim.fs.normalize(vim.fn.fnamemodify(dir and dir ~= "" and dir or vim.fn.getcwd(), ":p"))
   if vim.fn.executable("rg") == 0 then
     vim.notify("editmarks: list-dir needs ripgrep (rg)", vim.log.levels.ERROR)
@@ -611,9 +668,9 @@ function M.list_dir(dir)
   end
   local items = {}
   for path in (res.stdout or ""):gmatch("[^\n]+") do
-    vim.list_extend(items, M.file_items(path))
+    vim.list_extend(items, M.file_items(path, kinds))
   end
-  set_qf(items, "Editmarks: " .. vim.fn.fnamemodify(dir, ":~"))
+  set_qf(items, "Editmarks: " .. vim.fn.fnamemodify(dir, ":~") .. title_suffix(kinds))
   return items
 end
 

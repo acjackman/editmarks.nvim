@@ -161,16 +161,26 @@ on those keys come back. `u` undoes as usual. Change the keys with
 | Subcommand          | Action                                                   |
 | ------------------- | -------------------------------------------------------- |
 | `accept` / `reject` | Mark under cursor; with a range, every mark in it        |
-| `accept-all`        | Accept every mark in the buffer                          |
-| `reject-all`        | Reject every mark in the buffer                          |
+| `accept-all [kinds]`| Accept every mark in the buffer (of `kinds`)             |
+| `reject-all [kinds]`| Reject every mark in the buffer (of `kinds`)             |
 | `next` / `prev`     | Jump to the next / previous mark (skipping other diags)  |
 | `insert [text]`     | Insertion at the cursor; with a range, wrap selection    |
 | `comment [text]`    | Comment at the cursor; with a range, wrap selection      |
 | `delete`            | Wrap the last Visual selection as a deletion             |
 | `typo [new]`        | Wrap the last Visual selection as a typo                 |
 | `review`            | Start review mode                                        |
-| `list`              | Marks of the current buffer → quickfix                   |
-| `list-dir [dir]`    | Marks of every `*.org` file under `dir` (cwd) → quickfix |
+| `list [kinds]`      | Marks of the current buffer → quickfix                   |
+| `list-dir [kinds] [dir]` | Marks of every `*.org` file under `dir` (cwd) → quickfix |
+
+`kinds` are any of `typo`, `comment`, `insert`, `delete` (plurals and
+`insertion` / `deletion` work too); without them every kind is included.
+`accept` / `reject` with a range take them as well. A typical pass:
+
+```vim
+:Editmarks list typos        " look the typos over in the quickfix list
+:Editmarks accept-all typos  " take them all
+:Editmarks list comments     " then work through the comments, :cnext / :cprev
+```
 
 ## Configuration
 
