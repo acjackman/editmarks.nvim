@@ -258,8 +258,16 @@ cloning it.
 
 ## Credit
 
-Based on [criticmarkup.nvim](https://github.com/wilenius/criticmarkup.nvim)
-by Ellison (wilenius), MIT licensed; its history is kept in this repository.
+Started as a fork of
+[criticmarkup.nvim](https://github.com/wilenius/criticmarkup.nvim) by Heikki
+Wilenius (MIT), itself generated from Ellison Leão's
+[nvim-plugin-template](https://github.com/ellisonleao/nvim-plugin-template)
+(MIT; the `Copyright (c) 2023 Ellison` line in [LICENSE](LICENSE) comes from
+it). That history is kept in this repository.
+
 The editmarks syntax comes from John Kitchin's
-[scimax](https://github.com/jkitchin/scimax). MIT licensed; see
-[LICENSE](LICENSE).
+[scimax](https://github.com/jkitchin/scimax), as documented for
+[scimax for VS Code](https://kitchingroup.cheme.cmu.edu/scimax_vscode/20-editmarks.html).
+No scimax code is included.
+
+editmarks.nvim is MIT licensed; see [LICENSE](LICENSE).
