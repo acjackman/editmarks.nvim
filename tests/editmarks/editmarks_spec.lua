@@ -434,12 +434,89 @@ describe("editmarks", function()
     end)
   end)
 
+  describe("diagnostics", function()
+    local function diags()
+      return vim.diagnostic.get(0, { namespace = em.diagnostic_namespace })
+    end
+
+    it("publishes one diagnostic per mark", function()
+      set_buf({ "x @@+a+@@ @@-b-@@", "@@>(Author: X) c<@@ @@~d|e", "f~@@ @@html:no@@" })
+      em.refresh(0)
+      local d = diags()
+      table.sort(d, function(a, b)
+        return a.lnum < b.lnum or (a.lnum == b.lnum and a.col < b.col)
+      end)
+      assert.are.equal(4, #d)
+      assert.are.same(
+        { 0, 2, 0, 9, "Insertion: a", "insert" },
+        { d[1].lnum, d[1].col, d[1].end_lnum, d[1].end_col, d[1].message, d[1].code }
+      )
+      assert.are.equal("Deletion: b", d[2].message)
+      assert.are.equal("Comment: (Author: X) c", d[3].message)
+      assert.are.same(
+        { 1, 20, 2, 4, "Typo: d → e f" },
+        { d[4].lnum, d[4].col, d[4].end_lnum, d[4].end_col, d[4].message }
+      )
+      assert.are.equal("editmarks", d[1].source)
+      assert.are.equal(vim.diagnostic.severity.HINT, d[1].severity)
+    end)
+
+    it("updates when marks are resolved", function()
+      set_buf({ "@@+a+@@ @@-b-@@" })
+      em.refresh(0)
+      assert.are.equal(2, #diags())
+      em.accept_all()
+      assert.are.equal(0, #diags())
+    end)
+
+    it("is reachable with vim.diagnostic.jump-style navigation", function()
+      set_buf({ "plain", "x @@-del-@@" })
+      em.refresh(0)
+      vim.api.nvim_win_set_cursor(0, { 1, 0 })
+      local nxt = vim.diagnostic.get_next({ namespace = em.diagnostic_namespace })
+      assert.are.same({ 1, 2 }, { nxt.lnum, nxt.col })
+    end)
+
+    it("takes severity per kind", function()
+      em.setup({ diagnostics = { severity = { comment = vim.diagnostic.severity.WARN } } })
+      set_buf({ "@@>c<@@ @@+a+@@" })
+      em.refresh(0)
+      local by = {}
+      for _, d in ipairs(diags()) do
+        by[d.code] = d.severity
+      end
+      assert.are.same({ comment = vim.diagnostic.severity.WARN, insert = vim.diagnostic.severity.HINT }, by)
+    end)
+
+    it("can be disabled", function()
+      em.setup({ diagnostics = { enabled = false } })
+      set_buf({ "@@+a+@@" })
+      em.refresh(0)
+      assert.are.equal(0, #diags())
+    end)
+
+    it("does not underline or add virtual text by default", function()
+      local c = vim.diagnostic.config(nil, em.diagnostic_namespace)
+      assert.is_false(c.underline)
+      assert.is_false(c.virtual_text)
+    end)
+  end)
+
   describe("attaching", function()
     it("attaches org buffers by filetype", function()
       set_buf({ "@@+a+@@" })
       vim.bo.filetype = "org"
       assert.is_true(vim.b.editmarks)
       assert.is_true(#vim.api.nvim_buf_get_extmarks(0, em.namespace, 0, -1, {}) > 0)
+      assert.is_true(vim.fn.maparg("\\ea", "n") ~= "")
+      -- no mark-only jump keys by default: ]d / [d reach the diagnostics
+      assert.are.equal("", vim.fn.maparg("]e", "n"))
+    end)
+
+    it("maps jump keys when configured", function()
+      em.setup({ next_key = "]e", prev_key = "[e" })
+      set_buf({ "@@+a+@@" })
+      vim.bo.filetype = "org"
       assert.is_true(vim.fn.maparg("]e", "n") ~= "")
     end)
 

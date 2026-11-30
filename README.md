@@ -18,7 +18,10 @@ Features:
   Optional concealment of the delimiters.
 - Accept or reject the mark under the cursor, every mark in a range or
   Visual selection, or every mark in the buffer. Undo works as usual.
-- Jump to the next or previous mark.
+- Publishes marks as `vim.diagnostic` entries (source `editmarks`), so
+  `]d` / `[d`, `vim.diagnostic.setqflist()`, Trouble, pickers and the
+  statusline treat them alongside diagnostics from any LSP or linter you
+  attach to the buffer (a grammar or spelling LSP, say).
 - Wrap a selection (or a motion) as a deletion, typo, comment or insertion;
   insert an insertion or comment at the cursor.
 - List the marks of a buffer, or of every Org file under a directory, in the
@@ -77,7 +80,6 @@ Buffer-local, in attached buffers. `<prefix>` is `<LocalLeader>e` by default
 
 | Mapping              | Mode | Action                                        |
 | -------------------- | ---- | --------------------------------------------- |
-| `]e` / `[e`          | n    | Next / previous mark (count, wraps)           |
 | `<prefix>a`          | n, x | Accept mark under cursor / marks in selection |
 | `<prefix>r`          | n, x | Reject mark under cursor / marks in selection |
 | `<prefix>A`          | n    | Accept all marks in the buffer                |
@@ -88,10 +90,28 @@ Buffer-local, in attached buffers. `<prefix>` is `<LocalLeader>e` by default
 | `<prefix>t`          | n, x | Typo: operator / wrap; prompts for new text   |
 | `<prefix>l`          | n    | List marks in the quickfix list               |
 
-org.nvim maps nothing on `]e`, `[e` or `<LocalLeader>e`. In LazyVim, `]e` /
-`[e` jump between diagnostic errors; the buffer-local maps shadow that in
-attached buffers. Change `next_key` / `prev_key` / `prefix` if you prefer,
-or set `default_mappings = false` and map the Lua API yourself.
+There are no mark-only jump keys by default: marks are diagnostics, so use
+your diagnostic navigation (`]d` / `[d` in Neovim ≥ 0.11 and LazyVim). Set
+`next_key = "]e"`, `prev_key = "[e"` (or any keys) for jumps that skip other
+diagnostics. org.nvim maps nothing under `<LocalLeader>e`. Set
+`default_mappings = false` to map the Lua API yourself.
+
+## Diagnostics
+
+Each mark becomes one diagnostic covering the whole mark:
+
+```
+Typo: propriatary → proprietary        [editmarks]
+Comment: (Author: X) check this        [editmarks]
+```
+
+`code` is the mark kind (`insert`, `delete`, `comment`, `typo`), severity
+is `HINT` by default, and the namespace is
+`require("editmarks").diagnostic_namespace`. Marks are already highlighted
+inline, so that namespace is configured with signs but without underline or
+virtual text; change it with `diagnostics.config`. Filter by source to see
+only marks, e.g.
+`vim.diagnostic.setqflist({ namespace = require("editmarks").diagnostic_namespace })`.
 
 ## Commands
 
@@ -102,7 +122,7 @@ or set `default_mappings = false` and map the Lua API yourself.
 | `accept` / `reject` | Mark under cursor; with a range, every mark in it        |
 | `accept-all`        | Accept every mark in the buffer                          |
 | `reject-all`        | Reject every mark in the buffer                          |
-| `next` / `prev`     | Jump to the next / previous mark                         |
+| `next` / `prev`     | Jump to the next / previous mark (skipping other diags)  |
 | `insert [text]`     | Insertion at the cursor; with a range, wrap selection    |
 | `comment [text]`    | Comment at the cursor; with a range, wrap selection      |
 | `delete`            | Wrap the last Visual selection as a deletion             |
@@ -124,8 +144,14 @@ require("editmarks").setup({
   priority = 200,                   -- extmark priority (org.nvim uses ≤ 150)
   default_mappings = true,
   prefix = "<LocalLeader>e",
-  next_key = "]e",
-  prev_key = "[e",
+  next_key = false,                 -- e.g. "]e" for mark-only jumps
+  prev_key = false,
+  diagnostics = {
+    enabled = true,
+    severity = vim.diagnostic.severity.HINT, -- or { comment = WARN, ... } by kind
+    -- vim.diagnostic.config() for the editmarks namespace only
+    config = { underline = false, virtual_text = false, signs = true, severity_sort = true },
+  },
   author = nil,                     -- e.g. "AJ"
   author_format = "(Author: %s) ",  -- prefix for new comments when author is set
   open_quickfix = true,

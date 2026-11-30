@@ -6,6 +6,7 @@ local parser = require("editmarks.parser")
 local M = {}
 
 local ns = vim.api.nvim_create_namespace("editmarks")
+local diag_ns = vim.api.nvim_create_namespace("editmarks.diagnostics")
 
 local defaults = {
   -- Filetypes attached automatically.
@@ -24,8 +25,19 @@ local defaults = {
   default_mappings = true,
   -- Prefix for the buffer-local mappings (<prefix>a accept, …).
   prefix = "<LocalLeader>e",
-  next_key = "]e",
-  prev_key = "[e",
+  -- Optional keys for jumping between marks only. Off by default: marks are
+  -- published as diagnostics, so ]d / [d (and any diagnostic UI) reach them.
+  next_key = false,
+  prev_key = false,
+  -- Publish marks as vim.diagnostic entries (source "editmarks").
+  diagnostics = {
+    enabled = true,
+    -- A vim.diagnostic.severity, or a table of them keyed by mark kind.
+    severity = vim.diagnostic.severity.HINT,
+    -- vim.diagnostic.config() for the editmarks namespace only. Marks are
+    -- already highlighted inline, so no underline or virtual text.
+    config = { underline = false, virtual_text = false, signs = true, severity_sort = true },
+  },
   -- When set, new comments start with author_format:format(author).
   author = nil,
   author_format = "(Author: %s) ",
@@ -36,6 +48,7 @@ local defaults = {
 }
 
 M.config = vim.deepcopy(defaults)
+vim.diagnostic.config(defaults.diagnostics.config, diag_ns)
 
 -- Buffer text and positions -------------------------------------------------
 
@@ -223,22 +236,65 @@ local function decorate(bufnr, offsets, m)
 end
 
 --- Rescan the buffer and redraw all mark highlights.
+local kind_label = {
+  insert = "Insertion",
+  delete = "Deletion",
+  comment = "Comment",
+  typo = "Typo",
+  highlight = "Highlight",
+}
+
+local function severity_of(kind)
+  local sev = M.config.diagnostics.severity
+  if type(sev) == "table" then
+    return sev[kind] or vim.diagnostic.severity.HINT
+  end
+  return sev
+end
+
+local function publish(bufnr, text, offsets, marks)
+  if not M.config.diagnostics.enabled then
+    vim.diagnostic.reset(diag_ns, bufnr)
+    return
+  end
+  local diags = {}
+  for _, m in ipairs(marks) do
+    local srow, scol = to_pos(offsets, m.from)
+    local erow, ecol = to_pos(offsets, m.to)
+    local desc = parser.describe(text, m):gsub("^%w+: ", "")
+    diags[#diags + 1] = {
+      lnum = srow,
+      col = scol,
+      end_lnum = erow,
+      end_col = ecol + 1,
+      severity = severity_of(m.kind),
+      source = "editmarks",
+      code = m.kind,
+      message = kind_label[m.kind] .. ": " .. desc,
+    }
+  end
+  vim.diagnostic.set(diag_ns, bufnr, diags)
+end
+
+--- Rescan the buffer, redraw mark highlights and publish diagnostics.
 function M.refresh(bufnr)
   bufnr = bufnr_of(bufnr)
   if not vim.api.nvim_buf_is_valid(bufnr) then
     return
   end
   vim.api.nvim_buf_clear_namespace(bufnr, ns, 0, -1)
-  if not M.config.highlight then
-    return
-  end
   local text, offsets = buf_text(bufnr)
-  for _, m in ipairs(scan(text)) do
-    decorate(bufnr, offsets, m)
+  local marks = scan(text)
+  if M.config.highlight then
+    for _, m in ipairs(marks) do
+      decorate(bufnr, offsets, m)
+    end
   end
+  publish(bufnr, text, offsets, marks)
 end
 
 M.namespace = ns
+M.diagnostic_namespace = diag_ns
 
 -- Navigation ----------------------------------------------------------------
 
@@ -590,6 +646,7 @@ end
 
 function M.setup(opts)
   M.config = vim.tbl_deep_extend("force", vim.deepcopy(defaults), opts or {})
+  vim.diagnostic.config(M.config.diagnostics.config, diag_ns)
   -- Lists are replaced, not merged.
   for _, k in ipairs({ "filetypes", "formats", "dir_globs" }) do
     if opts and opts[k] then
