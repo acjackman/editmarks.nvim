@@ -1,28 +1,61 @@
-# criticmarkup.nvim
+# editmarks.nvim
 
-A small Neovim plugin for editing documents annotated with
-[CriticMarkup](https://github.com/CriticMarkup/CriticMarkup-toolkit):
+Plain-text suggestions and track changes for Neovim, using the
+[scimax editmarks](https://kitchingroup.cheme.cmu.edu/scimax_vscode/20-editmarks.html)
+markup. Built for Org files edited with
+[org.nvim](https://github.com/xheisenbugx/org.nvim), but works in any
+filetype you enable.
 
-```
-Addition:     {++inserted text++}
-Deletion:     {--removed text--}
-Substitution: {~~old~>new~~}
-Comment:      {>>a remark<<}
-Highlight:    {==marked text==}
+```org
+The quick @@+brown+@@ fox @@-very-@@ jumps @@>(Author: AJ) check this<@@ over the @@~lazzy|lazy~@@ dog.
 ```
 
 Features:
 
-- Highlights annotations using extmarks, so it works alongside treesitter
-  (no `syntax on`, no regex syntax engine).
-- Accept or reject the annotation under the cursor, or all annotations in a
-  visual selection / command range. Annotations may span lines.
-- Jump between annotations.
-- Operators and visual mappings for creating annotations.
-- Optional concealment for non-standard leading paragraph blocks such as
-  `[s: draft]` and `[s*: important]`.
+- Highlights marks with extmarks at a priority above org.nvim's own
+  highlighting (insertions green, deletions red and struck through,
+  comments yellow and italic, typos orange with the old text struck).
+  Optional concealment of the delimiters.
+- Accept or reject the mark under the cursor, every mark in a range or
+  Visual selection, or every mark in the buffer. Undo works as usual.
+- Jump to the next or previous mark.
+- Wrap a selection (or a motion) as a deletion, typo, comment or insertion;
+  insert an insertion or comment at the cursor.
+- List the marks of a buffer, or of every Org file under a directory, in the
+  quickfix list.
 
-Requires Neovim ≥ 0.9.
+Requires Neovim ≥ 0.10. `:Editmarks list-dir` needs
+[ripgrep](https://github.com/BurntSushi/ripgrep).
+
+## Syntax
+
+The "universal" scimax format:
+
+| Mark       | Syntax              | Accept        | Reject        |
+| ---------- | ------------------- | ------------- | ------------- |
+| Insertion  | `@@+text+@@`        | keeps `text`  | removes it    |
+| Deletion   | `@@-text-@@`        | removes it    | keeps `text`  |
+| Comment    | `@@>comment<@@`     | removes it    | removes it    |
+| Typo       | `@@~old\|new~@@`    | `new`         | `old`         |
+
+- Marks do not nest, and may span lines but not blank lines.
+- Put authors inside comments by convention: `@@>(Author: X) note<@@`. Set
+  `author` in the config and new comments get that prefix.
+- Org inline export snippets, `@@backend:value@@` (e.g. `@@html:<b>@@`), are
+  never read as editmarks.
+
+### CriticMarkup
+
+The scimax CriticMarkup format can be turned on with
+`formats = { "universal", "critic" }`:
+
+```
+{++insertion++}  {--deletion--}  {>>comment<<}  {~~old~>new~~}  {==highlight==}
+```
+
+It is off by default because in Org its `{~~…~~}`, `{==…==}` and `{++…++}`
+collide with `~code~`, `=verbatim=` and `+strike+` emphasis; that is why
+the universal format uses `@@`.
 
 ## Installation
 
@@ -30,73 +63,90 @@ With [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 ```lua
 {
-  "wilenius/criticmarkup.nvim",
-  ft = { "markdown", "pandoc", "text" },
+  dir = "~/dev/jackman/editmarks.nvim", -- local checkout
+  ft = "org",
+  cmd = "Editmarks",
   opts = {},
 }
 ```
 
-## Usage
+## Keymaps
 
-`:CriticMarkup accept` and `:CriticMarkup reject` resolve the annotation
-under the cursor. With a range (e.g. a visual selection), they resolve every
-annotation in the range. Accepting keeps additions, applies substitutions and
-drops deletions; rejecting does the opposite. Comments are removed by either
-action, and highlights keep their text (only the markup is stripped).
+Buffer-local, in attached buffers. `<prefix>` is `<LocalLeader>e` by default
+(the second letter follows scimax's `C-c e …` bindings).
 
-Default mappings (buffer-local, in attached buffers):
+| Mapping              | Mode | Action                                        |
+| -------------------- | ---- | --------------------------------------------- |
+| `]e` / `[e`          | n    | Next / previous mark (count, wraps)           |
+| `<prefix>a`          | n, x | Accept mark under cursor / marks in selection |
+| `<prefix>r`          | n, x | Reject mark under cursor / marks in selection |
+| `<prefix>A`          | n    | Accept all marks in the buffer                |
+| `<prefix>R`          | n    | Reject all marks in the buffer                |
+| `<prefix>i`          | n, x | Insertion at cursor (Insert mode) / wrap      |
+| `<prefix>c`          | n, x | Comment at cursor (Insert mode) / wrap        |
+| `<prefix>d`          | n, x | Deletion: operator (`<prefix>diw`) / wrap     |
+| `<prefix>t`          | n, x | Typo: operator / wrap; prompts for new text   |
+| `<prefix>l`          | n    | List marks in the quickfix list               |
 
-| Mapping           | Mode | Action                              |
-| ----------------- | ---- | ----------------------------------- |
-| `<LocalLeader>ca` | n, x | Accept annotation(s)                |
-| `<LocalLeader>cr` | n, x | Reject annotation(s)                |
-| `]m` / `[m`       | n    | Next / previous annotation          |
-| `<LocalLeader>ea` | n, x | Add addition (operator / selection) |
-| `<LocalLeader>ed` | n, x | Add deletion                        |
-| `<LocalLeader>es` | n, x | Add substitution                    |
-| `<LocalLeader>ec` | n, x | Add comment                         |
-| `<LocalLeader>eh` | n, x | Add highlight                       |
+org.nvim maps nothing on `]e`, `[e` or `<LocalLeader>e`. In LazyVim, `]e` /
+`[e` jump between diagnostic errors; the buffer-local maps shadow that in
+attached buffers. Change `next_key` / `prev_key` / `prefix` if you prefer,
+or set `default_mappings = false` and map the Lua API yourself.
 
-The creation mappings are operators in normal mode (`<LocalLeader>ediw`
-deletes the inner word, CriticMarkup-style). After adding a substitution the
-cursor is placed before `~~}`, ready for `i` and the replacement text.
+## Commands
+
+`:Editmarks {subcommand}`:
+
+| Subcommand          | Action                                                   |
+| ------------------- | -------------------------------------------------------- |
+| `accept` / `reject` | Mark under cursor; with a range, every mark in it        |
+| `accept-all`        | Accept every mark in the buffer                          |
+| `reject-all`        | Reject every mark in the buffer                          |
+| `next` / `prev`     | Jump to the next / previous mark                         |
+| `insert [text]`     | Insertion at the cursor; with a range, wrap selection    |
+| `comment [text]`    | Comment at the cursor; with a range, wrap selection      |
+| `delete`            | Wrap the last Visual selection as a deletion             |
+| `typo [new]`        | Wrap the last Visual selection as a typo                 |
+| `list`              | Marks of the current buffer → quickfix                   |
+| `list-dir [dir]`    | Marks of every `*.org` file under `dir` (cwd) → quickfix |
 
 ## Configuration
 
 Defaults:
 
 ```lua
-require("criticmarkup").setup({
+require("editmarks").setup({
+  filetypes = { "org" },
+  formats = { "universal" },        -- add "critic" for CriticMarkup
+  create_format = "universal",      -- format of marks you create
   highlight = true,
-  -- Conceal markup delimiters; only takes effect when 'conceallevel' > 0.
-  conceal = true,
-  filetypes = { "markdown", "pandoc", "text" },
+  conceal = false,                  -- hide delimiters when conceallevel > 0
+  priority = 200,                   -- extmark priority (org.nvim uses ≤ 150)
   default_mappings = true,
-  -- Opt in to non-standard [s: ...] and [s*: ...] paragraph blocks.
-  paragraph_blocks = false,
+  prefix = "<LocalLeader>e",
+  next_key = "]e",
+  prev_key = "[e",
+  author = nil,                     -- e.g. "AJ"
+  author_format = "(Author: %s) ",  -- prefix for new comments when author is set
+  open_quickfix = true,
+  dir_globs = { "*.org" },          -- files searched by list-dir
 })
 ```
 
-When `paragraph_blocks` is enabled, consecutive `[s: ...]` and `[s*: ...]`
-blocks at the start of a paragraph are concealed. In Insert or Replace mode,
-they are shown only while the cursor is within that paragraph. Paragraphs are
-separated by blank lines. Other bracketed forms, including `[note: ...]`, are
-left untouched. Like delimiter concealment, this respects Neovim's
-`conceallevel` and `concealcursor` options.
+Lua API: `accept()`, `reject()`, `accept_range(l1, l2)`,
+`reject_range(l1, l2)`, `accept_all()`, `reject_all()`, `next()`, `prev()`,
+`insert(text?)`, `comment(text?)`, `operator(kind)` (expression mapping,
+returns `g@`), `wrap_visual(kind, { replacement? })`, `list(bufnr?)`,
+`list_dir(dir?)`, `marks(bufnr?)`, `attach(bufnr?)`, `refresh(bufnr?)`.
+`kind` is `insert`, `delete`, `typo` or `comment`.
 
-With `default_mappings = false`, map the Lua API yourself:
-`accept()`, `reject()`, `accept_range(l1, l2)`, `reject_range(l1, l2)`,
-`next()`, `prev()`, `annotate(kind)` (expression mapping, returns `g@`) and
-`annotate_visual(kind)`, where `kind` is one of `addition`, `deletion`,
-`substitution`, `comment`, `highlight`. Buffers with other filetypes can be
-attached manually with `require("criticmarkup").attach()`.
-
-Highlight groups (all overridable): `CriticAddition` → `DiffAdd`,
-`CriticDeletion` → `DiffDelete`, `CriticHighlight` → `DiffText`,
-`CriticComment` → `Comment`, `CriticMarker` → `Delimiter`. One more,
-`CriticIgnore`, carries no colour: it is `nocombine`, and is used to keep the
-replacement half of a substitution from inheriting the strikethrough that
-markdown reads its `~~` delimiters as.
+Highlight groups (all `default`, so colourschemes and `nvim_set_hl` override
+them): `EditmarkInsert`, `EditmarkDelete`, `EditmarkComment`,
+`EditmarkTypo` (delimiters and separator), `EditmarkTypoOld`,
+`EditmarkTypoNew`, `EditmarkHighlight` (CriticMarkup only). `EditmarkIgnore`
+carries no colour: it is `nocombine`, and sits just below the coloured
+highlights so attributes from underneath (such as Org strikethrough) do not
+leak into a mark.
 
 ## Tests
 
@@ -104,5 +154,14 @@ markdown reads its `~~` delimiters as.
 make test
 ```
 
-(runs [plenary.nvim](https://github.com/nvim-lua/plenary.nvim) busted specs
-headlessly).
+Runs the [plenary.nvim](https://github.com/nvim-lua/plenary.nvim) busted
+specs headlessly. Set `PLENARY_DIR` to an existing plenary checkout to skip
+cloning it.
+
+## Credit
+
+Based on [criticmarkup.nvim](https://github.com/wilenius/criticmarkup.nvim)
+by Ellison (wilenius), MIT licensed; its history is kept in this repository.
+The editmarks syntax comes from John Kitchin's
+[scimax](https://github.com/jkitchin/scimax). MIT licensed; see
+[LICENSE](LICENSE).

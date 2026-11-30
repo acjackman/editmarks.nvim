@@ -1,48 +1,58 @@
--- criticmarkup.nvim — CriticMarkup highlighting and processing for Neovim.
+-- editmarks.nvim — scimax-style editmarks (plain-text track changes) for
+-- Neovim. Based on wilenius/criticmarkup.nvim.
+
+local parser = require("editmarks.parser")
 
 local M = {}
 
-local ns = vim.api.nvim_create_namespace("criticmarkup")
-local paragraph_blocks = require("criticmarkup.paragraph_blocks")
+local ns = vim.api.nvim_create_namespace("editmarks")
 
-M.config = {
+local defaults = {
+  -- Filetypes attached automatically.
+  filetypes = { "org" },
+  -- Mark formats recognised: "universal" (@@+…+@@) and/or "critic" ({++…++}).
+  -- In Org, CriticMarkup's {~~…~~}, {==…==} and {++…++} collide with ~code~,
+  -- =verbatim= and +strike+, so only the universal format is on by default.
+  formats = { "universal" },
+  -- Format used when creating marks.
+  create_format = "universal",
   highlight = true,
-  -- Conceal the markup delimiters (respects 'conceallevel', so nothing is
-  -- hidden unless conceallevel > 0).
-  conceal = true,
-  filetypes = { "markdown", "pandoc", "text" },
+  -- Conceal delimiters (only visible when 'conceallevel' > 0).
+  conceal = false,
+  -- Extmark priority. org.nvim's emphasis uses up to 150.
+  priority = 200,
   default_mappings = true,
-  -- Non-standard leading [s: ...] and [s*: ...] paragraph metadata.
-  paragraph_blocks = false,
+  -- Prefix for the buffer-local mappings (<prefix>a accept, …).
+  prefix = "<LocalLeader>e",
+  next_key = "]e",
+  prev_key = "[e",
+  -- When set, new comments start with author_format:format(author).
+  author = nil,
+  author_format = "(Author: %s) ",
+  -- Open the quickfix window after :Editmarks list / list-dir.
+  open_quickfix = true,
+  -- File globs searched by :Editmarks list-dir.
+  dir_globs = { "*.org" },
 }
 
--- Lua patterns for the five CriticMarkup annotation types. All delimiters
--- are three bytes long, which resolve() and decorate() rely on. `.-` also
--- matches newlines, so annotations spanning lines are handled.
-local patterns = {
-  addition = "{%+%+.-%+%+}",
-  deletion = "{%-%-.-%-%-}",
-  substitution = "{~~.-~>.-~~}",
-  highlight = "{==.-==}",
-  comment = "{>>.-<<}",
-}
+M.config = vim.deepcopy(defaults)
 
-local content_hl = {
-  addition = "CriticAddition",
-  deletion = "CriticDeletion",
-  highlight = "CriticHighlight",
-  comment = "CriticComment",
-}
+-- Buffer text and positions -------------------------------------------------
 
 -- Whole-buffer text as one string, plus 1-based byte offsets of each line
--- start so annotation offsets can be mapped back to buffer positions.
-local function buf_text(bufnr)
-  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+-- start so mark offsets can be mapped back to buffer positions.
+local function text_of(lines)
   local offsets = { 1 }
   for i = 2, #lines do
     offsets[i] = offsets[i - 1] + #lines[i - 1] + 1
   end
-  return table.concat(lines, "\n"), offsets, lines
+  return table.concat(lines, "\n"), offsets
+end
+
+local function buf_text(bufnr)
+  local lines = vim.api.nvim_buf_get_lines(bufnr, 0, -1, false)
+  local text, offsets = text_of(lines)
+  return text, offsets, lines
 end
 
 -- Map a 1-based byte offset to a (0-based row, 0-based col) position.
@@ -59,61 +69,39 @@ local function to_pos(offsets, offset)
   return lo - 1, offset - offsets[lo]
 end
 
--- All annotations in the text, sorted by position. Fields: kind, from/to
--- (1-based inclusive byte offsets) and sep (offset of "~>", substitutions).
 local function scan(text)
-  local anns = {}
-  for kind, pat in pairs(patterns) do
-    local init = 1
-    while true do
-      local from, to = text:find(pat, init)
-      if not from then
-        break
-      end
-      local ann = { kind = kind, from = from, to = to }
-      if kind == "substitution" then
-        ann.sep = text:find("~>", from + 3, true)
-      end
-      anns[#anns + 1] = ann
-      init = to + 1
-    end
+  return parser.scan(text, M.config.formats)
+end
+
+local function bufnr_of(bufnr)
+  if bufnr == nil or bufnr == 0 then
+    return vim.api.nvim_get_current_buf()
   end
-  table.sort(anns, function(a, b)
-    return a.from < b.from
-  end)
-  -- Malformed input can make different kinds overlap; keep the earliest
-  -- annotation and drop anything starting inside it.
-  local result, last_to = {}, 0
-  for _, ann in ipairs(anns) do
-    if ann.from > last_to then
-      result[#result + 1] = ann
-      last_to = ann.to
-    end
+  return bufnr
+end
+
+--- Marks in a buffer, each with 0-based start/end positions added
+--- (srow, scol, erow, ecol; ecol exclusive) and its description.
+function M.marks(bufnr)
+  bufnr = bufnr_of(bufnr)
+  local text, offsets = buf_text(bufnr)
+  local result = {}
+  for _, m in ipairs(scan(text)) do
+    m.srow, m.scol = to_pos(offsets, m.from)
+    local erow, ecol = to_pos(offsets, m.to)
+    m.erow, m.ecol = erow, ecol + 1
+    m.text = parser.describe(text, m)
+    result[#result + 1] = m
   end
   return result
 end
 
--- The text an annotation resolves to when accepted or rejected.
-local function resolve(text, kind, action)
-  local inner = text:sub(4, -4)
-  if kind == "addition" then
-    return action == "accept" and inner or ""
-  elseif kind == "deletion" then
-    return action == "accept" and "" or inner
-  elseif kind == "substitution" then
-    local old, new = inner:match("^(.-)~>(.*)$")
-    return action == "accept" and new or old
-  elseif kind == "highlight" then
-    -- A highlight is not a proposed change: both actions keep the text.
-    return inner
-  end
-  return "" -- comment: metadata, dropped either way
-end
+-- Accept / reject -------------------------------------------------------------
 
-local function apply(bufnr, offsets, text, ann, action)
-  local srow, scol = to_pos(offsets, ann.from)
-  local erow, ecol = to_pos(offsets, ann.to)
-  local replacement = resolve(text:sub(ann.from, ann.to), ann.kind, action)
+local function apply(bufnr, offsets, text, mark, action)
+  local srow, scol = to_pos(offsets, mark.from)
+  local erow, ecol = to_pos(offsets, mark.to)
+  local replacement = parser.resolve(text, mark, action)
   vim.api.nvim_buf_set_text(bufnr, srow, scol, erow, ecol + 1, vim.split(replacement, "\n", { plain = true }))
 end
 
@@ -122,60 +110,86 @@ local function resolve_at_cursor(action)
   local row, col = unpack(vim.api.nvim_win_get_cursor(0))
   local text, offsets = buf_text(bufnr)
   local cursor = offsets[row] + col
-  for _, ann in ipairs(scan(text)) do
-    if ann.from > cursor then
+  for _, mark in ipairs(scan(text)) do
+    if mark.from > cursor then
       break
     end
-    if cursor <= ann.to then
-      apply(bufnr, offsets, text, ann, action)
+    if cursor <= mark.to then
+      apply(bufnr, offsets, text, mark, action)
       M.refresh(bufnr)
-      return
+      return true
     end
   end
-  vim.notify("criticmarkup: no annotation under cursor", vim.log.levels.INFO)
+  vim.notify("editmarks: no mark under cursor", vim.log.levels.INFO)
+  return false
 end
 
+-- Resolve every mark overlapping 1-based lines line1..line2 (whole buffer
+-- when nil). Returns the number of marks resolved.
 local function resolve_range(action, line1, line2)
   local bufnr = vim.api.nvim_get_current_buf()
   local text, offsets, lines = buf_text(bufnr)
+  line1 = line1 or 1
+  line2 = line2 or #lines
   local from = offsets[line1]
   local to = offsets[line2] + #lines[line2] - 1
-  local anns = scan(text)
-  -- Apply back to front so earlier offsets stay valid.
-  for i = #anns, 1, -1 do
-    local ann = anns[i]
-    if ann.from <= to and ann.to >= from then
-      apply(bufnr, offsets, text, ann, action)
+  local marks = scan(text)
+  local n = 0
+  -- Back to front so earlier offsets stay valid.
+  for i = #marks, 1, -1 do
+    local mark = marks[i]
+    if mark.from <= to and mark.to >= from then
+      apply(bufnr, offsets, text, mark, action)
+      n = n + 1
     end
   end
   M.refresh(bufnr)
+  return n
 end
 
---- Accept the annotation under the cursor.
+--- Accept the mark under the cursor.
 function M.accept()
-  resolve_at_cursor("accept")
+  return resolve_at_cursor("accept")
 end
 
---- Reject the annotation under the cursor.
+--- Reject the mark under the cursor.
 function M.reject()
-  resolve_at_cursor("reject")
+  return resolve_at_cursor("reject")
 end
 
---- Accept every annotation overlapping the given 1-based line range.
+--- Accept every mark overlapping 1-based lines line1..line2.
 function M.accept_range(line1, line2)
-  resolve_range("accept", line1, line2)
+  return resolve_range("accept", line1, line2)
 end
 
---- Reject every annotation overlapping the given 1-based line range.
+--- Reject every mark overlapping 1-based lines line1..line2.
 function M.reject_range(line1, line2)
-  resolve_range("reject", line1, line2)
+  return resolve_range("reject", line1, line2)
 end
 
--- Highlighting ---------------------------------------------------------
+--- Accept every mark in the buffer.
+function M.accept_all()
+  return resolve_range("accept")
+end
+
+--- Reject every mark in the buffer.
+function M.reject_all()
+  return resolve_range("reject")
+end
+
+-- Highlighting --------------------------------------------------------------
+
+local kind_hl = {
+  insert = "EditmarkInsert",
+  delete = "EditmarkDelete",
+  comment = "EditmarkComment",
+  typo = "EditmarkTypo",
+  highlight = "EditmarkHighlight",
+}
 
 local function extmark(bufnr, offsets, from, to, hl, conceal, priority)
   if to < from then
-    return -- empty annotation body
+    return -- empty part
   end
   local srow, scol = to_pos(offsets, from)
   local erow, ecol = to_pos(offsets, to)
@@ -184,170 +198,385 @@ local function extmark(bufnr, offsets, from, to, hl, conceal, priority)
     end_col = ecol + 1,
     hl_group = hl,
     conceal = conceal and "" or nil,
-    priority = priority or 110, -- above treesitter (100)
+    priority = priority or M.config.priority,
   })
 end
 
-local function decorate(bufnr, offsets, ann)
+local function decorate(bufnr, offsets, m)
   local conceal = M.config.conceal
-  if ann.kind == "substitution" and ann.sep then
-    extmark(bufnr, offsets, ann.from, ann.from + 2, "CriticDeletion", conceal)
-    extmark(bufnr, offsets, ann.from + 3, ann.sep - 1, "CriticDeletion", false)
-    -- A substitution's "~~" delimiters also read as a markdown strikethrough
-    -- run, so the markdown parser strikes the whole annotation through. Our
-    -- extmarks sit above it, but attributes are merged rather than replaced,
-    -- so the replacement would keep the strike; CriticIgnore is `nocombine`,
-    -- which drops whatever is underneath it. It sits below the marks carrying
-    -- the colours so those still apply.
-    extmark(bufnr, offsets, ann.sep, ann.to, "CriticIgnore", false, 109)
-    extmark(bufnr, offsets, ann.sep, ann.sep + 1, "CriticMarker", false)
-    extmark(bufnr, offsets, ann.sep + 2, ann.to - 3, "CriticAddition", false)
-    extmark(bufnr, offsets, ann.to - 2, ann.to, "CriticAddition", conceal)
+  local hl = kind_hl[m.kind]
+  local body_from, body_to = m.from + m.open_len, m.to - m.close_len
+  -- Attributes from lower-priority highlights (org.nvim emphasis, or
+  -- markdown strikethrough) are merged into ours, so a +strike+ or ~code~
+  -- look could leak into a mark. EditmarkIgnore is `nocombine`, which drops
+  -- whatever is underneath it; it sits just below the coloured marks.
+  extmark(bufnr, offsets, m.from, m.to, "EditmarkIgnore", false, M.config.priority - 1)
+  extmark(bufnr, offsets, m.from, body_from - 1, hl, conceal)
+  extmark(bufnr, offsets, body_to + 1, m.to, hl, conceal)
+  if m.kind == "typo" then
+    extmark(bufnr, offsets, body_from, m.sep - 1, "EditmarkTypoOld", false)
+    extmark(bufnr, offsets, m.sep, m.sep + m.sep_len - 1, "EditmarkTypo", false)
+    extmark(bufnr, offsets, m.sep + m.sep_len, body_to, "EditmarkTypoNew", false)
   else
-    local hl = content_hl[ann.kind]
-    extmark(bufnr, offsets, ann.from, ann.from + 2, hl, conceal)
-    extmark(bufnr, offsets, ann.from + 3, ann.to - 3, hl, false)
-    extmark(bufnr, offsets, ann.to - 2, ann.to, hl, conceal)
+    extmark(bufnr, offsets, body_from, body_to, hl, false)
   end
 end
 
---- Rescan the buffer and redraw all annotation highlights.
+--- Rescan the buffer and redraw all mark highlights.
 function M.refresh(bufnr)
-  if bufnr == nil or bufnr == 0 then
-    bufnr = vim.api.nvim_get_current_buf()
+  bufnr = bufnr_of(bufnr)
+  if not vim.api.nvim_buf_is_valid(bufnr) then
+    return
   end
-  paragraph_blocks.refresh(bufnr, M.config.paragraph_blocks)
   vim.api.nvim_buf_clear_namespace(bufnr, ns, 0, -1)
   if not M.config.highlight then
     return
   end
   local text, offsets = buf_text(bufnr)
-  for _, ann in ipairs(scan(text)) do
-    decorate(bufnr, offsets, ann)
+  for _, m in ipairs(scan(text)) do
+    decorate(bufnr, offsets, m)
   end
 end
 
--- Navigation -----------------------------------------------------------
+M.namespace = ns
 
-local jump_pattern = [[{\(++\|--\|==\|>>\|\~\~\)]]
+-- Navigation ----------------------------------------------------------------
 
---- Jump to the [count]th next annotation.
+local function jump(forward)
+  local bufnr = vim.api.nvim_get_current_buf()
+  local marks = M.marks(bufnr)
+  if #marks == 0 then
+    vim.notify("editmarks: no marks in buffer", vim.log.levels.INFO)
+    return
+  end
+  local row, col = unpack(vim.api.nvim_win_get_cursor(0))
+  row = row - 1
+  local function before(m) -- mark starts before the cursor
+    return m.srow < row or (m.srow == row and m.scol < col)
+  end
+  local function after(m)
+    return m.srow > row or (m.srow == row and m.scol > col)
+  end
+  local target
+  for i = 1, vim.v.count1 do
+    local found
+    if forward then
+      for _, m in ipairs(marks) do
+        if after(m) then
+          found = m
+          break
+        end
+      end
+    else
+      for j = #marks, 1, -1 do
+        if before(marks[j]) then
+          found = marks[j]
+          break
+        end
+      end
+    end
+    if not found then
+      if not vim.o.wrapscan then
+        break
+      end
+      found = forward and marks[1] or marks[#marks]
+      vim.notify(forward and "editmarks: wrapped to top" or "editmarks: wrapped to bottom", vim.log.levels.INFO)
+    end
+    target = found
+    row, col = found.srow, found.scol
+    if i == vim.v.count1 then
+      break
+    end
+  end
+  if target then
+    vim.cmd("normal! m'")
+    vim.api.nvim_win_set_cursor(0, { target.srow + 1, target.scol })
+  end
+end
+
+--- Jump to the [count]th next mark (wraps when 'wrapscan' is set).
 function M.next()
-  for i = 1, vim.v.count1 do
-    vim.fn.search(jump_pattern, i == 1 and "s" or "")
-  end
+  jump(true)
 end
 
---- Jump to the [count]th previous annotation.
+--- Jump to the [count]th previous mark.
 function M.prev()
-  for i = 1, vim.v.count1 do
-    vim.fn.search(jump_pattern, i == 1 and "bs" or "b")
+  jump(false)
+end
+
+-- Creating marks --------------------------------------------------------------
+
+local function delims(kind)
+  return parser.delimiters(kind, M.config.create_format)
+end
+
+local function comment_prefix()
+  local a = M.config.author
+  if a and a ~= "" then
+    return M.config.author_format:format(a)
+  end
+  return ""
+end
+
+-- Insert `before .. text .. after` at the cursor. Without text, enter
+-- Insert mode between the delimiters.
+local function insert_at_cursor(before, text, after)
+  local row, col = unpack(vim.api.nvim_win_get_cursor(0))
+  local s = before .. (text or "") .. after
+  vim.api.nvim_buf_set_text(0, row - 1, col, row - 1, col, vim.split(s, "\n", { plain = true }))
+  if text then
+    vim.api.nvim_win_set_cursor(0, { row, col + #s - 1 })
+  else
+    vim.api.nvim_win_set_cursor(0, { row, col + #before })
+    vim.cmd("startinsert")
   end
 end
 
--- Creating annotations --------------------------------------------------
+--- Insert an insertion mark at the cursor, with `text` or empty (then
+--- Insert mode starts inside it).
+function M.insert(text)
+  local open, close = delims("insert")
+  insert_at_cursor(open, text, close)
+end
 
-local wrap_delims = {
-  addition = { "{++", "++}" },
-  deletion = { "{--", "--}" },
-  substitution = { "{~~", "~>~~}" },
-  comment = { "{>>", "<<}" },
-  highlight = { "{==", "==}" },
-}
+--- Insert a comment mark at the cursor.
+function M.comment(text)
+  local open, close = delims("comment")
+  insert_at_cursor(open .. comment_prefix(), text, close)
+end
+
+local function char_len_at(line, col)
+  local char = line:sub(col + 1):match("^[%z\1-\127\194-\244][\128-\191]*")
+  return char and #char or 1
+end
+
+-- Wrap the region (0-based rows, byte cols, ecol exclusive) in a mark.
+local function wrap(srow, scol, erow, ecol, kind, opts)
+  opts = opts or {}
+  local open, close, sep = delims(kind)
+  local lines = vim.api.nvim_buf_get_text(0, srow, scol, erow, ecol, {})
+  local selected = table.concat(lines, "\n")
+  local function finish(replacement)
+    if kind == "typo" then
+      close = sep .. replacement .. close
+    elseif kind == "comment" then
+      open = open .. comment_prefix()
+    end
+    vim.api.nvim_buf_set_text(0, erow, ecol, erow, ecol, vim.split(close, "\n", { plain = true }))
+    vim.api.nvim_buf_set_text(0, srow, scol, srow, scol, { open })
+    M.refresh(0)
+  end
+  if kind ~= "typo" then
+    return finish()
+  end
+  if opts.replacement then
+    return finish(opts.replacement)
+  end
+  vim.ui.input({ prompt = "Replacement: ", default = selected }, function(input)
+    if input == nil then
+      return
+    end
+    finish(input)
+  end)
+end
+
+-- Wrap a region given as (1-based row, 0-based col) marks. Charwise `to`
+-- points at the first byte of the last character.
+local function wrap_marks(motion, from, to, kind, opts)
+  local srow, scol = from[1] - 1, from[2]
+  local erow = to[1] - 1
+  local line = vim.api.nvim_buf_get_lines(0, erow, erow + 1, false)[1] or ""
+  local ecol
+  if motion == "line" then
+    scol, ecol = 0, #line
+  elseif #line == 0 then
+    ecol = 0
+  else
+    ecol = math.min(to[2], #line - 1)
+    ecol = ecol + char_len_at(line, ecol)
+  end
+  wrap(srow, scol, erow, ecol, kind, opts)
+end
 
 local pending_kind
 
--- from/to are (1-based row, 0-based byte col) mark positions; for charwise
--- regions `to` points at the first byte of the last character.
-local function wrap_region(motion, from, to, kind)
-  local open, close = unpack(wrap_delims[kind])
-  local srow, scol = from[1], from[2]
-  local erow, ecol = to[1], to[2]
-  if motion == "line" then
-    vim.api.nvim_buf_set_lines(0, erow, erow, false, { close })
-    vim.api.nvim_buf_set_lines(0, srow - 1, srow - 1, false, { open })
-    if kind == "substitution" then
-      vim.api.nvim_win_set_cursor(0, { erow + 2, 2 })
-    end
-  else
-    local line = vim.api.nvim_buf_get_lines(0, erow - 1, erow, false)[1]
-    local endcol = ecol
-    if #line > 0 then
-      -- step over the (possibly multibyte) character under the end mark
-      local char = line:sub(ecol + 1):match("^[%z\1-\127\194-\244][\128-\191]*")
-      endcol = ecol + (char and #char or 1)
-    end
-    vim.api.nvim_buf_set_text(0, erow - 1, endcol, erow - 1, endcol, { close })
-    vim.api.nvim_buf_set_text(0, srow - 1, scol, srow - 1, scol, { open })
-    if kind == "substitution" then
-      -- place the cursor between "~>" and "~~}", where the new text goes
-      local shift = (srow == erow) and #open or 0
-      vim.api.nvim_win_set_cursor(0, { erow, endcol + shift + 2 })
-    end
-  end
-end
-
---- Operator that wraps a motion in the given annotation kind. Use from an
---- expression mapping: it returns "g@".
-function M.annotate(kind)
+--- Operator wrapping a motion in a mark of `kind` ("insert", "delete",
+--- "typo", "comment"). Use from an expression mapping: it returns "g@".
+function M.operator(kind)
   pending_kind = kind
-  vim.go.operatorfunc = "v:lua.require'criticmarkup'._opfunc"
+  vim.go.operatorfunc = "v:lua.require'editmarks'._opfunc"
   return "g@"
 end
 
 function M._opfunc(motion)
-  wrap_region(motion, vim.api.nvim_buf_get_mark(0, "["), vim.api.nvim_buf_get_mark(0, "]"), pending_kind)
-end
-
---- Wrap the current visual selection in the given annotation kind.
-function M.annotate_visual(kind)
-  local mode = vim.fn.mode()
-  if mode == "\22" then
-    vim.notify("criticmarkup: blockwise selections are not supported", vim.log.levels.WARN)
+  if motion == "block" then
+    vim.notify("editmarks: blockwise regions are not supported", vim.log.levels.WARN)
     return
   end
-  -- Leave visual mode so the '< and '> marks are set for this selection.
-  vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "nx", false)
-  local from = vim.api.nvim_buf_get_mark(0, "<")
-  local to = vim.api.nvim_buf_get_mark(0, ">")
-  wrap_region(mode == "V" and "line" or "char", from, to, kind)
+  wrap_marks(motion, vim.api.nvim_buf_get_mark(0, "["), vim.api.nvim_buf_get_mark(0, "]"), pending_kind)
 end
 
--- Setup ------------------------------------------------------------------
+--- Wrap the last (or current) visual selection in a mark of `kind`.
+--- opts.replacement gives a typo's new text without prompting.
+function M.wrap_visual(kind, opts)
+  local mode = vim.fn.mode()
+  if mode == "v" or mode == "V" or mode == "\22" then
+    -- Leave visual mode so '< and '> are set for this selection.
+    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "nx", false)
+  else
+    mode = vim.fn.visualmode()
+  end
+  if mode == "\22" then
+    vim.notify("editmarks: blockwise selections are not supported", vim.log.levels.WARN)
+    return
+  end
+  wrap_marks(
+    mode == "V" and "line" or "char",
+    vim.api.nvim_buf_get_mark(0, "<"),
+    vim.api.nvim_buf_get_mark(0, ">"),
+    kind,
+    opts
+  )
+end
+
+-- Lists -----------------------------------------------------------------------
+
+local function qf_item(m, extra)
+  return vim.tbl_extend("force", {
+    lnum = m.srow + 1,
+    col = m.scol + 1,
+    end_lnum = m.erow + 1,
+    end_col = m.ecol + 1,
+    text = m.text,
+  }, extra)
+end
+
+local function set_qf(items, title)
+  vim.fn.setqflist({}, " ", { title = title, items = items })
+  if M.config.open_quickfix and #items > 0 then
+    vim.cmd("copen")
+  end
+  if #items == 0 then
+    vim.notify("editmarks: no marks found", vim.log.levels.INFO)
+  end
+end
+
+--- Put the marks of a buffer in the quickfix list. Returns the items.
+function M.list(bufnr)
+  bufnr = bufnr_of(bufnr)
+  local items = {}
+  for _, m in ipairs(M.marks(bufnr)) do
+    items[#items + 1] = qf_item(m, { bufnr = bufnr })
+  end
+  set_qf(items, "Editmarks: " .. vim.fn.fnamemodify(vim.api.nvim_buf_get_name(bufnr), ":t"))
+  return items
+end
+
+local rg_patterns = {
+  universal = "@@[-+~>]",
+  critic = "\\{(\\+\\+|--|~~|>>|==)",
+}
+
+--- Marks in a file on disk, as quickfix items.
+function M.file_items(path)
+  local ok, lines = pcall(vim.fn.readfile, path)
+  if not ok then
+    return {}
+  end
+  local text, offsets = text_of(lines)
+  local items = {}
+  for _, m in ipairs(scan(text)) do
+    local srow, scol = to_pos(offsets, m.from)
+    local erow, ecol = to_pos(offsets, m.to)
+    items[#items + 1] = {
+      filename = path,
+      lnum = srow + 1,
+      col = scol + 1,
+      end_lnum = erow + 1,
+      end_col = ecol + 2,
+      text = parser.describe(text, m),
+    }
+  end
+  return items
+end
+
+--- Put the marks of every matching file under `dir` (default: cwd) in the
+--- quickfix list. Uses ripgrep to find candidate files.
+function M.list_dir(dir)
+  dir = vim.fs.normalize(vim.fn.fnamemodify(dir and dir ~= "" and dir or vim.fn.getcwd(), ":p"))
+  if vim.fn.executable("rg") == 0 then
+    vim.notify("editmarks: list-dir needs ripgrep (rg)", vim.log.levels.ERROR)
+    return {}
+  end
+  local cmd = { "rg", "--files-with-matches", "--no-messages", "--sort", "path" }
+  for _, g in ipairs(M.config.dir_globs) do
+    vim.list_extend(cmd, { "--glob", g })
+  end
+  for _, f in ipairs(M.config.formats) do
+    vim.list_extend(cmd, { "-e", rg_patterns[f] })
+  end
+  cmd[#cmd + 1] = dir
+  local res = vim.system(cmd, { text = true }):wait()
+  if res.code > 1 then
+    vim.notify("editmarks: rg failed: " .. (res.stderr or ""), vim.log.levels.ERROR)
+    return {}
+  end
+  local items = {}
+  for path in (res.stdout or ""):gmatch("[^\n]+") do
+    vim.list_extend(items, M.file_items(path))
+  end
+  set_qf(items, "Editmarks: " .. vim.fn.fnamemodify(dir, ":~"))
+  return items
+end
+
+-- Setup -----------------------------------------------------------------------
 
 local function set_mappings(bufnr)
   local function map(mode, lhs, rhs, desc, opts)
+    if not lhs or lhs == "" then
+      return
+    end
     vim.keymap.set(mode, lhs, rhs, vim.tbl_extend("force", { buffer = bufnr, silent = true, desc = desc }, opts or {}))
   end
-  map("n", "<LocalLeader>ca", M.accept, "CriticMarkup: accept annotation")
-  map("n", "<LocalLeader>cr", M.reject, "CriticMarkup: reject annotation")
-  map("x", "<LocalLeader>ca", ":CriticMarkup accept<CR>", "CriticMarkup: accept annotations in range")
-  map("x", "<LocalLeader>cr", ":CriticMarkup reject<CR>", "CriticMarkup: reject annotations in range")
-  map("n", "]m", M.next, "CriticMarkup: next annotation")
-  map("n", "[m", M.prev, "CriticMarkup: previous annotation")
-  for key, kind in pairs({ ea = "addition", ed = "deletion", es = "substitution", ec = "comment", eh = "highlight" }) do
-    map("n", "<LocalLeader>" .. key, function()
-      return M.annotate(kind)
-    end, "CriticMarkup: " .. kind .. " (operator)", { expr = true })
-    map("x", "<LocalLeader>" .. key, function()
-      M.annotate_visual(kind)
-    end, "CriticMarkup: " .. kind .. " (selection)")
+  local p = M.config.prefix
+  map("n", M.config.next_key, M.next, "Editmarks: next mark")
+  map("n", M.config.prev_key, M.prev, "Editmarks: previous mark")
+  map("n", p .. "a", M.accept, "Editmarks: accept mark")
+  map("n", p .. "r", M.reject, "Editmarks: reject mark")
+  map("x", p .. "a", ":Editmarks accept<CR>", "Editmarks: accept marks in selection")
+  map("x", p .. "r", ":Editmarks reject<CR>", "Editmarks: reject marks in selection")
+  map("n", p .. "A", M.accept_all, "Editmarks: accept all")
+  map("n", p .. "R", M.reject_all, "Editmarks: reject all")
+  map("n", p .. "l", M.list, "Editmarks: list marks (quickfix)")
+  map("n", p .. "i", function()
+    M.insert()
+  end, "Editmarks: insert insertion at cursor")
+  map("n", p .. "c", function()
+    M.comment()
+  end, "Editmarks: insert comment at cursor")
+  map("n", p .. "d", function()
+    return M.operator("delete")
+  end, "Editmarks: mark deletion (operator)", { expr = true })
+  map("n", p .. "t", function()
+    return M.operator("typo")
+  end, "Editmarks: mark typo (operator)", { expr = true })
+  for key, kind in pairs({ i = "insert", d = "delete", t = "typo", c = "comment" }) do
+    map("x", p .. key, function()
+      M.wrap_visual(kind)
+    end, "Editmarks: mark selection as " .. kind)
   end
 end
 
 --- Enable highlighting and mappings for a buffer. Called automatically for
 --- the configured filetypes; call directly to attach any other buffer.
 function M.attach(bufnr)
-  if bufnr == nil or bufnr == 0 then
-    bufnr = vim.api.nvim_get_current_buf()
-  end
-  if vim.b[bufnr].criticmarkup then
+  bufnr = bufnr_of(bufnr)
+  if vim.b[bufnr].editmarks then
     return
   end
-  vim.b[bufnr].criticmarkup = true
-  paragraph_blocks.attach(bufnr)
-  vim.api.nvim_create_autocmd({ "TextChanged", "InsertLeave" }, {
-    group = vim.api.nvim_create_augroup("criticmarkup_buf_" .. bufnr, { clear = true }),
+  vim.b[bufnr].editmarks = true
+  vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI", "InsertLeave" }, {
+    group = vim.api.nvim_create_augroup("editmarks_buf_" .. bufnr, { clear = true }),
     buffer = bufnr,
     callback = function()
       M.refresh(bufnr)
@@ -360,10 +589,20 @@ function M.attach(bufnr)
 end
 
 function M.setup(opts)
-  M.config = vim.tbl_extend("force", M.config, opts or {})
+  M.config = vim.tbl_deep_extend("force", vim.deepcopy(defaults), opts or {})
+  -- Lists are replaced, not merged.
+  for _, k in ipairs({ "filetypes", "formats", "dir_globs" }) do
+    if opts and opts[k] then
+      M.config[k] = opts[k]
+    end
+  end
   for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
-    if vim.b[bufnr].criticmarkup then
-      M.refresh(bufnr)
+    if vim.api.nvim_buf_is_loaded(bufnr) then
+      if vim.b[bufnr].editmarks then
+        M.refresh(bufnr)
+      elseif vim.tbl_contains(M.config.filetypes, vim.bo[bufnr].filetype) then
+        M.attach(bufnr)
+      end
     end
   end
 end

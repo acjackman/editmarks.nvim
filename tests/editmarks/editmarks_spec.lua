@@ -1,4 +1,4 @@
-local cm = require("criticmarkup")
+local em = require("editmarks")
 
 local function set_buf(lines)
   vim.cmd("enew!")
@@ -9,253 +9,445 @@ local function get_buf()
   return vim.api.nvim_buf_get_lines(0, 0, -1, false)
 end
 
-local function paragraph_marks()
-  local ns = vim.api.nvim_create_namespace("criticmarkup_paragraph_blocks")
-  return vim.api.nvim_buf_get_extmarks(0, ns, 0, -1, { details = true })
+local function at(row, col, f)
+  vim.api.nvim_win_set_cursor(0, { row, col })
+  f()
 end
 
-local function revealed_text(marks, row)
-  local chars = {}
-  for _, mark in ipairs(marks) do
-    if mark[2] == row and mark[4].conceal ~= "" then
-      chars[#chars + 1] = mark[4].conceal
-    end
-  end
-  return table.concat(chars)
-end
-
-describe("accept at cursor", function()
-  it("keeps addition text", function()
-    set_buf({ "one {++added++} word" })
-    vim.api.nvim_win_set_cursor(0, { 1, 7 })
-    cm.accept()
-    assert.are.same({ "one added word" }, get_buf())
+describe("editmarks", function()
+  before_each(function()
+    em.setup({})
   end)
 
-  it("removes deletion", function()
-    set_buf({ "two {--deleted --}word" })
-    vim.api.nvim_win_set_cursor(0, { 1, 7 })
-    cm.accept()
-    assert.are.same({ "two word" }, get_buf())
+  describe("accept at cursor", function()
+    it("keeps insertion text", function()
+      set_buf({ "one @@+added +@@word" })
+      at(1, 7, em.accept)
+      assert.are.same({ "one added word" }, get_buf())
+    end)
+
+    it("removes deletion", function()
+      set_buf({ "two @@-deleted -@@word" })
+      at(1, 7, em.accept)
+      assert.are.same({ "two word" }, get_buf())
+    end)
+
+    it("removes comment", function()
+      set_buf({ "done.@@>(Author: X) really?<@@" })
+      at(1, 8, em.accept)
+      assert.are.same({ "done." }, get_buf())
+    end)
+
+    it("applies typo correction", function()
+      set_buf({ "the @@~brid|bird~@@ flew" })
+      at(1, 7, em.accept)
+      assert.are.same({ "the bird flew" }, get_buf())
+    end)
+
+    it("works with the cursor on either delimiter", function()
+      set_buf({ "a @@+b+@@ c" })
+      at(1, 2, em.accept)
+      assert.are.same({ "a b c" }, get_buf())
+      set_buf({ "a @@+b+@@ c" })
+      at(1, 8, em.accept)
+      assert.are.same({ "a b c" }, get_buf())
+    end)
+
+    it("finds the second mark on a line", function()
+      set_buf({ "@@+first+@@ and @@-second-@@ end" })
+      at(1, 19, em.accept)
+      assert.are.same({ "@@+first+@@ and  end" }, get_buf())
+    end)
+
+    it("handles marks spanning lines", function()
+      set_buf({ "a @@+x", "y+@@ b" })
+      at(1, 3, em.accept)
+      assert.are.same({ "a x", "y b" }, get_buf())
+    end)
+
+    it("handles a typo whose new text spans lines", function()
+      set_buf({ "a @@~old|new", "text~@@ b" })
+      at(2, 1, em.accept)
+      assert.are.same({ "a new", "text b" }, get_buf())
+    end)
+
+    it("leaves the buffer alone when there is no mark", function()
+      set_buf({ "plain text @@+x+@@" })
+      at(1, 2, em.accept)
+      assert.are.same({ "plain text @@+x+@@" }, get_buf())
+    end)
   end)
 
-  it("applies substitution", function()
-    set_buf({ "the {~~bird~>condor~~} flew" })
-    vim.api.nvim_win_set_cursor(0, { 1, 7 })
-    cm.accept()
-    assert.are.same({ "the condor flew" }, get_buf())
+  describe("reject at cursor", function()
+    it("removes insertion", function()
+      set_buf({ "one @@+added +@@word" })
+      at(1, 7, em.reject)
+      assert.are.same({ "one word" }, get_buf())
+    end)
+
+    it("keeps deletion text", function()
+      set_buf({ "two @@-deleted-@@ word" })
+      at(1, 7, em.reject)
+      assert.are.same({ "two deleted word" }, get_buf())
+    end)
+
+    it("removes comment", function()
+      set_buf({ "done.@@>note<@@" })
+      at(1, 8, em.reject)
+      assert.are.same({ "done." }, get_buf())
+    end)
+
+    it("keeps the original of a typo", function()
+      set_buf({ "the @@~brid|bird~@@ flew" })
+      at(1, 7, em.reject)
+      assert.are.same({ "the brid flew" }, get_buf())
+    end)
+
+    it("handles deletions spanning lines", function()
+      set_buf({ "a @@-x", "y-@@ b" })
+      at(2, 0, em.reject)
+      assert.are.same({ "a x", "y b" }, get_buf())
+    end)
   end)
 
-  it("strips highlight markup, keeping text", function()
-    set_buf({ "a {==marked==} word" })
-    vim.api.nvim_win_set_cursor(0, { 1, 5 })
-    cm.accept()
-    assert.are.same({ "a marked word" }, get_buf())
+  describe("accept/reject all and ranges", function()
+    local sample = {
+      "1 @@+a+@@ @@-b-@@ @@>c<@@ @@~d|e~@@",
+      "2 @@~f|g~@@",
+      "3 @@+outside+@@",
+    }
+
+    it("accepts every mark", function()
+      set_buf(sample)
+      assert.are.equal(6, em.accept_all())
+      assert.are.same({ "1 a   e", "2 g", "3 outside" }, get_buf())
+    end)
+
+    it("rejects every mark", function()
+      set_buf(sample)
+      assert.are.equal(6, em.reject_all())
+      assert.are.same({ "1  b  d", "2 f", "3 " }, get_buf())
+    end)
+
+    it("resolves only marks in a line range", function()
+      set_buf(sample)
+      em.accept_range(2, 2)
+      assert.are.same({ sample[1], "2 g", sample[3] }, get_buf())
+    end)
+
+    it("includes marks that only overlap the range", function()
+      set_buf({ "a @@+x", "y+@@ b", "c" })
+      em.accept_range(2, 3)
+      assert.are.same({ "a x", "y b", "c" }, get_buf())
+    end)
+
+    it("is undone as one step from the command", function()
+      set_buf(sample)
+      vim.cmd("let &undolevels = &undolevels") -- start a fresh undo block
+      vim.cmd("Editmarks accept-all")
+      assert.are.same({ "1 a   e", "2 g", "3 outside" }, get_buf())
+      vim.cmd("silent undo")
+      assert.are.same(sample, get_buf())
+    end)
   end)
 
-  it("removes comment entirely", function()
-    set_buf({ "done.{>> really? <<}" })
-    vim.api.nvim_win_set_cursor(0, { 1, 8 })
-    cm.accept()
-    assert.are.same({ "done." }, get_buf())
-  end)
+  describe("parsing", function()
+    local parser = require("editmarks.parser")
 
-  it("finds the second annotation on a line", function()
-    set_buf({ "{++first++} and {++second++} end" })
-    vim.api.nvim_win_set_cursor(0, { 1, 19 })
-    cm.accept()
-    assert.are.same({ "{++first++} and second end" }, get_buf())
-  end)
-
-  it("handles annotations spanning lines", function()
-    set_buf({ "a {++x", "y++} b" })
-    vim.api.nvim_win_set_cursor(0, { 1, 3 })
-    cm.accept()
-    assert.are.same({ "a x", "y b" }, get_buf())
-  end)
-
-  it("leaves the buffer alone when there is no annotation", function()
-    set_buf({ "plain text" })
-    vim.api.nvim_win_set_cursor(0, { 1, 2 })
-    cm.accept()
-    assert.are.same({ "plain text" }, get_buf())
-  end)
-end)
-
-describe("reject at cursor", function()
-  it("removes addition", function()
-    set_buf({ "one {++added ++}word" })
-    vim.api.nvim_win_set_cursor(0, { 1, 7 })
-    cm.reject()
-    assert.are.same({ "one word" }, get_buf())
-  end)
-
-  it("keeps deletion text", function()
-    set_buf({ "two {--deleted--} word" })
-    vim.api.nvim_win_set_cursor(0, { 1, 7 })
-    cm.reject()
-    assert.are.same({ "two deleted word" }, get_buf())
-  end)
-
-  it("keeps the original in substitution", function()
-    set_buf({ "the {~~bird~>condor~~} flew" })
-    vim.api.nvim_win_set_cursor(0, { 1, 7 })
-    cm.reject()
-    assert.are.same({ "the bird flew" }, get_buf())
-  end)
-
-  it("strips highlight markup, keeping text", function()
-    set_buf({ "a {==marked==} word" })
-    vim.api.nvim_win_set_cursor(0, { 1, 5 })
-    cm.reject()
-    assert.are.same({ "a marked word" }, get_buf())
-  end)
-end)
-
-describe("range processing", function()
-  it("resolves every annotation in the range and nothing outside it", function()
-    set_buf({
-      "1 {++a++} {--b--}",
-      "2 {~~c~>d~~}",
-      "3 {++outside++}",
-    })
-    cm.accept_range(1, 2)
-    assert.are.same({ "1 a ", "2 d", "3 {++outside++}" }, get_buf())
-  end)
-end)
-
-describe("navigation", function()
-  it("jumps to next and previous annotations", function()
-    set_buf({ "plain", "x {--del--}", "y {++add++}" })
-    vim.api.nvim_win_set_cursor(0, { 1, 0 })
-    cm.next()
-    assert.are.same({ 2, 2 }, vim.api.nvim_win_get_cursor(0))
-    cm.next()
-    assert.are.same({ 3, 2 }, vim.api.nvim_win_get_cursor(0))
-    cm.prev()
-    assert.are.same({ 2, 2 }, vim.api.nvim_win_get_cursor(0))
-  end)
-end)
-
-describe("creating annotations", function()
-  it("wraps a charwise region", function()
-    set_buf({ "delete this word" })
-    cm.annotate("deletion")
-    vim.api.nvim_buf_set_mark(0, "[", 1, 7, {})
-    vim.api.nvim_buf_set_mark(0, "]", 1, 10, {})
-    cm._opfunc("char")
-    assert.are.same({ "delete {--this--} word" }, get_buf())
-  end)
-
-  it("wraps lines and positions the cursor for substitutions", function()
-    set_buf({ "first", "second" })
-    cm.annotate("substitution")
-    vim.api.nvim_buf_set_mark(0, "[", 1, 0, {})
-    vim.api.nvim_buf_set_mark(0, "]", 2, 0, {})
-    cm._opfunc("line")
-    assert.are.same({ "{~~", "first", "second", "~>~~}" }, get_buf())
-    assert.are.same({ 4, 2 }, vim.api.nvim_win_get_cursor(0))
-  end)
-end)
-
-describe("highlighting", function()
-  it("places extmarks for annotations", function()
-    set_buf({ "one {++added++} word and {>>a note<<}" })
-    cm.refresh(0)
-    local marks = vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("criticmarkup"), 0, -1, {})
-    assert.are.equal(6, #marks) -- two annotations x (open + content + close)
-  end)
-
-  it("resets inherited attributes over the replacement of a substitution", function()
-    set_buf({ "the {~~bird~>condor~~} flew" })
-    cm.refresh(0)
-    local marks = vim.api.nvim_buf_get_extmarks(0, vim.api.nvim_create_namespace("criticmarkup"), 0, -1, {
-      details = true,
-    })
-    local reset
-    for _, mark in ipairs(marks) do
-      if mark[4].hl_group == "CriticIgnore" then
-        reset = mark
+    local function kinds(text, formats)
+      local out = {}
+      for _, m in ipairs(parser.scan(text, formats)) do
+        out[#out + 1] = m.kind
       end
+      return out
     end
-    assert.is_not_nil(reset)
-    -- From "~>" through the closing "~~}", and below the marks that colour it.
-    assert.are.same({ 11, 21 }, { reset[3], reset[4].end_col - 1 })
-    assert.is_true(reset[4].priority < 110)
-    assert.is_true(vim.api.nvim_get_hl(0, { name = "CriticIgnore" }).nocombine)
-  end)
-end)
 
-describe("paragraph blocks", function()
-  after_each(function()
-    cm.setup({ paragraph_blocks = false })
-  end)
+    it("recognises each mark type", function()
+      assert.are.same({ "insert", "delete", "comment", "typo" }, kinds("@@+a+@@ @@-b-@@ @@>c<@@ @@~d|e~@@"))
+    end)
 
-  it("is disabled by default", function()
-    cm.setup({ paragraph_blocks = false })
-    set_buf({ "[s: draft] Text" })
-    cm.refresh(0)
-    assert.are.equal(0, #paragraph_marks())
-  end)
+    it("does not treat Org export snippets as marks", function()
+      assert.are.same({}, kinds("@@html:<b>@@bold@@html:</b>@@"))
+      assert.are.same({}, kinds("@@latex:\\textbf{x}@@ and @@ascii:-x-@@"))
+    end)
 
-  it("conceals adjacent supported blocks at a paragraph start", function()
-    cm.setup({ paragraph_blocks = true })
-    set_buf({ "  [s:draft][s*:review] Text" })
-    cm.refresh(0)
+    it("does not read a snippet's closing @@ as an opening", function()
+      -- "@@+" right after a snippet's closing "@@" must not start a mark.
+      assert.are.same({}, kinds("@@html:<i>@@+plus text+@@"))
+      assert.are.same({ "insert" }, kinds("@@html:<i>@@ @@+ins+@@ @@html:</i>@@"))
+    end)
 
-    local marks = paragraph_marks()
-    assert.are.equal(1, #marks)
-    assert.are.same({ 0, 2, 22 }, { marks[1][2], marks[1][3], marks[1][4].end_col })
-    assert.are.equal("", marks[1][4].conceal)
+    it("needs a separator for typos", function()
+      assert.are.same({}, kinds("@@~no separator~@@"))
+    end)
 
-    require("criticmarkup.paragraph_blocks").update(0, true)
-    marks = paragraph_marks()
-    assert.are.equal(20, #marks)
-    assert.are.equal("[s:draft][s*:review]", revealed_text(marks, 0))
-  end)
+    it("does not span blank lines", function()
+      assert.are.same({}, kinds("@@+a\n\nb+@@"))
+      assert.are.same({ "insert" }, kinds("@@+a\nb+@@"))
+    end)
 
-  it("reveals blocks only for the paragraph being edited", function()
-    cm.setup({ paragraph_blocks = true })
-    set_buf({
-      "[s: first] First line",
-      "continued here",
-      "",
-      "[s*: second] Other paragraph",
-    })
-    cm.attach(0)
+    it("ignores CriticMarkup unless enabled", function()
+      assert.are.same({}, kinds("{++a++} {~~b~>c~~}"))
+      assert.are.same({ "insert", "typo" }, kinds("{++a++} {~~b~>c~~}", { "universal", "critic" }))
+    end)
 
-    vim.api.nvim_win_set_cursor(0, { 2, 3 })
-    vim.api.nvim_exec_autocmds("InsertEnter", { buffer = 0 })
-    local marks = paragraph_marks()
-    assert.are.equal(11, #marks)
-    assert.are.equal("[s: first]", revealed_text(marks, 0))
-    assert.are.same({ 3, "" }, { marks[11][2], marks[11][4].conceal })
-
-    vim.api.nvim_win_set_cursor(0, { 4, 5 })
-    vim.api.nvim_exec_autocmds("CursorMovedI", { buffer = 0 })
-    marks = paragraph_marks()
-    assert.are.equal(13, #marks)
-    assert.are.same({ 0, "" }, { marks[1][2], marks[1][4].conceal })
-    assert.are.equal("[s*: second]", revealed_text(marks, 3))
-
-    vim.api.nvim_exec_autocmds("InsertLeave", { buffer = 0 })
-    assert.are.equal(2, #paragraph_marks())
+    it("describes marks for lists", function()
+      local text = "@@~teh|the~@@ @@>(Author: X)\nnote<@@"
+      local marks = parser.scan(text)
+      assert.are.equal("typo: teh → the", parser.describe(text, marks[1]))
+      assert.are.equal("comment: (Author: X) note", parser.describe(text, marks[2]))
+    end)
   end)
 
-  it("leaves notes and non-leading blocks untouched", function()
-    cm.setup({ paragraph_blocks = true })
-    set_buf({
-      "[note: ignore][s: not-leading] First",
-      "",
-      "[s: yes][note: ignore][s*: after-note] Second",
-      "still has [note: inline] content",
-      "",
-      "Plain [s: inline] text",
-    })
-    cm.refresh(0)
+  describe("CriticMarkup format", function()
+    before_each(function()
+      em.setup({ formats = { "universal", "critic" } })
+    end)
 
-    local marks = paragraph_marks()
-    assert.are.equal(1, #marks)
-    assert.are.same({ 2, 0, 8 }, { marks[1][2], marks[1][3], marks[1][4].end_col })
+    it("accepts and rejects CriticMarkup marks", function()
+      set_buf({ "{++a++} {--b--} {>>c<<} {~~d~>e~~} {==f==} @@+g+@@" })
+      em.accept_all()
+      assert.are.same({ "a   e f g" }, get_buf())
+      set_buf({ "{++a++} {--b--} {>>c<<} {~~d~>e~~} {==f==} @@+g+@@" })
+      em.reject_all()
+      assert.are.same({ " b  d f " }, get_buf())
+    end)
+
+    it("creates marks in CriticMarkup when configured", function()
+      em.setup({ formats = { "critic" }, create_format = "critic" })
+      set_buf({ "x" })
+      em.insert("new")
+      assert.are.same({ "{++new++}x" }, get_buf())
+    end)
+  end)
+
+  describe("navigation", function()
+    it("jumps to next and previous marks, wrapping around", function()
+      set_buf({ "plain", "x @@-del-@@ @@>c<@@", "y @@+add+@@" })
+      at(1, 0, em.next)
+      assert.are.same({ 2, 2 }, vim.api.nvim_win_get_cursor(0))
+      em.next()
+      assert.are.same({ 2, 12 }, vim.api.nvim_win_get_cursor(0))
+      em.next()
+      assert.are.same({ 3, 2 }, vim.api.nvim_win_get_cursor(0))
+      em.prev()
+      assert.are.same({ 2, 12 }, vim.api.nvim_win_get_cursor(0))
+      at(3, 2, em.next)
+      assert.are.same({ 2, 2 }, vim.api.nvim_win_get_cursor(0))
+      at(1, 0, em.prev)
+      assert.are.same({ 3, 2 }, vim.api.nvim_win_get_cursor(0))
+    end)
+
+    it("skips export snippets", function()
+      set_buf({ "@@html:<b>@@ x @@+y+@@" })
+      at(1, 0, em.next)
+      assert.are.same({ 1, 15 }, vim.api.nvim_win_get_cursor(0))
+    end)
+  end)
+
+  describe("creating marks", function()
+    local function select(r1, c1, r2, c2, mode)
+      vim.api.nvim_buf_set_mark(0, "<", r1, c1, {})
+      vim.api.nvim_buf_set_mark(0, ">", r2, c2, {})
+      -- make visualmode() report the wanted mode
+      vim.cmd("normal! " .. (mode or "v") .. "\27")
+      vim.api.nvim_buf_set_mark(0, "<", r1, c1, {})
+      vim.api.nvim_buf_set_mark(0, ">", r2, c2, {})
+    end
+
+    it("wraps a selection as a deletion", function()
+      set_buf({ "delete this word" })
+      select(1, 7, 1, 10)
+      em.wrap_visual("delete")
+      assert.are.same({ "delete @@-this-@@ word" }, get_buf())
+    end)
+
+    it("wraps a selection as a typo with a replacement", function()
+      set_buf({ "fix teh word" })
+      select(1, 4, 1, 6)
+      em.wrap_visual("typo", { replacement = "the" })
+      assert.are.same({ "fix @@~teh|the~@@ word" }, get_buf())
+    end)
+
+    it("prompts for a typo replacement", function()
+      local orig = vim.ui.input
+      vim.ui.input = function(opts, cb)
+        assert.are.equal("teh", opts.default)
+        cb("the")
+      end
+      set_buf({ "fix teh word" })
+      select(1, 4, 1, 6)
+      em.wrap_visual("typo")
+      vim.ui.input = orig
+      assert.are.same({ "fix @@~teh|the~@@ word" }, get_buf())
+    end)
+
+    it("wraps a selection as a comment, with the author", function()
+      em.setup({ author = "AJ" })
+      set_buf({ "a note here" })
+      select(1, 2, 1, 5)
+      em.wrap_visual("comment")
+      assert.are.same({ "a @@>(Author: AJ) note<@@ here" }, get_buf())
+    end)
+
+    it("wraps multibyte and linewise selections", function()
+      set_buf({ "café au lait" })
+      select(1, 0, 1, 3)
+      em.wrap_visual("delete")
+      assert.are.same({ "@@-café-@@ au lait" }, get_buf())
+      set_buf({ "one", "two" })
+      select(1, 0, 2, 0, "V")
+      em.wrap_visual("delete")
+      assert.are.same({ "@@-one", "two-@@" }, get_buf())
+    end)
+
+    it("wraps a motion with the operator", function()
+      set_buf({ "delete this word" })
+      em.operator("delete")
+      vim.api.nvim_buf_set_mark(0, "[", 1, 7, {})
+      vim.api.nvim_buf_set_mark(0, "]", 1, 10, {})
+      em._opfunc("char")
+      assert.are.same({ "delete @@-this-@@ word" }, get_buf())
+    end)
+
+    it("inserts an insertion or comment at the cursor", function()
+      set_buf({ "ab" })
+      at(1, 1, function()
+        em.insert("X")
+      end)
+      assert.are.same({ "a@@+X+@@b" }, get_buf())
+      set_buf({ "ab" })
+      at(1, 1, function()
+        em.comment("why?")
+      end)
+      assert.are.same({ "a@@>why?<@@b" }, get_buf())
+    end)
+
+    it("enters insert mode inside an empty insertion", function()
+      set_buf({ "ab" })
+      at(1, 1, function()
+        em.insert()
+      end)
+      assert.are.same({ "a@@++@@b" }, get_buf())
+      assert.are.same({ 1, 4 }, vim.api.nvim_win_get_cursor(0))
+      vim.cmd("stopinsert")
+    end)
+  end)
+
+  describe("highlighting", function()
+    local function extmarks()
+      return vim.api.nvim_buf_get_extmarks(0, em.namespace, 0, -1, { details = true })
+    end
+
+    local function groups()
+      local out = {}
+      for _, m in ipairs(extmarks()) do
+        out[#out + 1] = m[4].hl_group
+      end
+      table.sort(out)
+      return out
+    end
+
+    it("places extmarks for each part of each mark", function()
+      set_buf({ "@@+a+@@ @@-b-@@ @@>c<@@ @@~d|e~@@" })
+      em.refresh(0)
+      -- 4 marks x (ignore + open + close) + 1 body each + 2 extra typo parts
+      assert.are.equal(4 * 3 + 4 + 2, #extmarks())
+      local g = groups()
+      for _, name in ipairs({
+        "EditmarkInsert",
+        "EditmarkDelete",
+        "EditmarkComment",
+        "EditmarkTypoOld",
+        "EditmarkTypoNew",
+      }) do
+        assert.is_true(vim.tbl_contains(g, name), name)
+      end
+    end)
+
+    it("uses a priority above org.nvim and resets attributes below it", function()
+      set_buf({ "@@+a+@@" })
+      em.refresh(0)
+      for _, m in ipairs(extmarks()) do
+        if m[4].hl_group == "EditmarkIgnore" then
+          assert.are.equal(199, m[4].priority)
+        else
+          assert.are.equal(200, m[4].priority)
+        end
+      end
+      assert.is_true(vim.api.nvim_get_hl(0, { name = "EditmarkIgnore" }).nocombine)
+      assert.is_true(vim.api.nvim_get_hl(0, { name = "EditmarkDelete" }).strikethrough)
+    end)
+
+    it("conceals delimiters only when configured", function()
+      set_buf({ "@@+a+@@" })
+      em.refresh(0)
+      for _, m in ipairs(extmarks()) do
+        assert.is_nil(m[4].conceal)
+      end
+      em.setup({ conceal = true })
+      set_buf({ "@@+a+@@" })
+      em.refresh(0)
+      local concealed = 0
+      for _, m in ipairs(extmarks()) do
+        if m[4].conceal == "" then
+          concealed = concealed + 1
+        end
+      end
+      assert.are.equal(2, concealed)
+    end)
+
+    it("does not highlight export snippets", function()
+      set_buf({ "@@html:<b>@@" })
+      em.refresh(0)
+      assert.are.equal(0, #extmarks())
+    end)
+  end)
+
+  describe("lists", function()
+    it("puts buffer marks in the quickfix list", function()
+      em.setup({ open_quickfix = false })
+      set_buf({ "x @@+a+@@", "@@~b|c~@@ @@html:y@@" })
+      local items = em.list()
+      assert.are.equal(2, #items)
+      local qf = vim.fn.getqflist()
+      assert.are.same({ 1, 3, "insert: a" }, { qf[1].lnum, qf[1].col, qf[1].text })
+      assert.are.same({ 2, 1, "typo: b → c" }, { qf[2].lnum, qf[2].col, qf[2].text })
+    end)
+
+    it("scans a directory", function()
+      if vim.fn.executable("rg") == 0 then
+        pending("rg not installed")
+        return
+      end
+      em.setup({ open_quickfix = false })
+      local dir = vim.fn.tempname()
+      vim.fn.mkdir(dir .. "/sub", "p")
+      vim.fn.writefile({ "a @@-x-@@", "b" }, dir .. "/one.org")
+      vim.fn.writefile({ "@@html:no@@", "c @@>note<@@" }, dir .. "/sub/two.org")
+      vim.fn.writefile({ "@@+not org+@@" }, dir .. "/three.md")
+      local items = em.list_dir(dir)
+      assert.are.equal(2, #items)
+      assert.are.same({ 1, 3, "delete: x" }, { items[1].lnum, items[1].col, items[1].text })
+      assert.are.same({ 2, 3, "comment: note" }, { items[2].lnum, items[2].col, items[2].text })
+      vim.fn.delete(dir, "rf")
+    end)
+  end)
+
+  describe("attaching", function()
+    it("attaches org buffers by filetype", function()
+      set_buf({ "@@+a+@@" })
+      vim.bo.filetype = "org"
+      assert.is_true(vim.b.editmarks)
+      assert.is_true(#vim.api.nvim_buf_get_extmarks(0, em.namespace, 0, -1, {}) > 0)
+      assert.is_true(vim.fn.maparg("]e", "n") ~= "")
+    end)
+
+    it("respects configured filetypes", function()
+      em.setup({ filetypes = { "markdown" } })
+      set_buf({ "@@+a+@@" })
+      vim.bo.filetype = "org"
+      assert.is_nil(vim.b.editmarks)
+    end)
   end)
 end)
