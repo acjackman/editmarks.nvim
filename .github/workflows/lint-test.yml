@@ -25,9 +25,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # v0.10.4 is the minimum supported Neovim; bump deliberately, not via Renovate.
-        nvim-versions: ["v0.10.4", "stable", "nightly"]
-    name: test (${{ matrix.nvim-versions }})
+        # `name` is the stable check name (branch protection, Mergify); bump
+        # `nvim` can change without touching them. Minimum bumped by hand, not Renovate.
+        include:
+          - name: minimum
+            nvim: v0.10.4
+          - name: stable
+            nvim: stable
+          - name: nightly
+            nvim: nightly
+    name: test (${{ matrix.name }})
     steps:
       - name: checkout
         uses: actions/checkout@v7
@@ -35,7 +42,7 @@ jobs:
       - uses: rhysd/action-setup-vim@v1
         with:
           neovim: true
-          version: ${{ matrix.nvim-versions }}
+          version: ${{ matrix.nvim }}
 
       - name: install ripgrep
         run: sudo apt-get install -y ripgrep

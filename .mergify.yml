@@ -21,7 +21,7 @@ pull_request_rules:
       - -label=do-not-merge
       - -draft
       - check-success=stylua
-      - check-success=test (v0.10.4)
+      - check-success=test (minimum)
       - check-success=test (stable)
     actions:
       merge:
@@ -35,7 +35,7 @@ pull_request_rules:
       - label = automerge
       - "#approved-reviews-by >= 1"
       - check-success = stylua
-      - check-success = test (v0.10.4)
+      - check-success = test (minimum)
       - check-success = test (stable)
     actions:
       merge:
