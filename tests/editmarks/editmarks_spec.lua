@@ -502,6 +502,90 @@ describe("editmarks", function()
     end)
   end)
 
+  describe("language server", function()
+    local function lsp_buf(lines)
+      vim.cmd("enew!")
+      vim.api.nvim_buf_set_name(0, vim.fn.tempname() .. ".org")
+      vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+      vim.bo.filetype = "org" -- attaches, starting the server
+      vim.wait(1000, function()
+        return #vim.lsp.get_clients({ bufnr = 0, name = "editmarks" }) > 0
+      end)
+    end
+
+    local function actions(range, only)
+      local params = {
+        textDocument = { uri = vim.uri_from_bufnr(0) },
+        range = range,
+        context = { diagnostics = {}, only = only },
+      }
+      local res = vim.lsp.buf_request_sync(0, "textDocument/codeAction", params, 2000)
+      for _, r in pairs(res or {}) do
+        return r.result or {}
+      end
+      return {}
+    end
+
+    local function point(line, col)
+      return { start = { line = line, character = col }, ["end"] = { line = line, character = col } }
+    end
+
+    local function titles(list)
+      return vim.tbl_map(function(a)
+        return a.title
+      end, list)
+    end
+
+    local function apply(action)
+      vim.lsp.util.apply_workspace_edit(action.edit, "utf-8")
+    end
+
+    after_each(function()
+      for _, c in ipairs(vim.lsp.get_clients({ name = "editmarks" })) do
+        c:stop(true)
+      end
+    end)
+
+    it("attaches to org buffers", function()
+      lsp_buf({ "x" })
+      assert.are.equal(1, #vim.lsp.get_clients({ bufnr = 0, name = "editmarks" }))
+    end)
+
+    it("offers accept/reject for the mark at the cursor", function()
+      lsp_buf({ "the @@~brid|bird~@@ flew @@+x+@@" })
+      local list = actions(point(0, 7), { "quickfix" })
+      assert.are.same({ "Accept typo: brid → bird", "Reject typo: brid → bird" }, titles(list))
+      apply(list[1])
+      assert.are.same({ "the bird flew @@+x+@@" }, get_buf())
+    end)
+
+    it("handles multibyte text and multi-line marks", function()
+      lsp_buf({ "café @@-gone", "away-@@ ok" })
+      local list = actions(point(1, 1), { "quickfix" })
+      apply(list[2]) -- reject keeps the text
+      assert.are.same({ "café gone", "away ok" }, get_buf())
+    end)
+
+    it("offers accept/reject all as source actions", function()
+      lsp_buf({ "@@+a+@@ @@-b-@@", "@@>c<@@ @@~d|e~@@" })
+      local list = actions(point(0, 0), { "source" })
+      assert.are.same({ "Accept all editmarks (4)", "Reject all editmarks (4)" }, titles(list))
+      apply(list[1])
+      assert.are.same({ "a ", " e" }, get_buf())
+    end)
+
+    it("offers nothing away from marks", function()
+      lsp_buf({ "plain @@+x+@@" })
+      assert.are.same({}, actions(point(0, 1), { "quickfix" }))
+    end)
+
+    it("can be turned off", function()
+      em.setup({ lsp = false })
+      lsp_buf({ "x" })
+      assert.are.equal(0, #vim.lsp.get_clients({ bufnr = 0, name = "editmarks" }))
+    end)
+  end)
+
   describe("attaching", function()
     it("attaches org buffers by filetype", function()
       set_buf({ "@@+a+@@" })

@@ -29,6 +29,9 @@ local defaults = {
   -- published as diagnostics, so ]d / [d (and any diagnostic UI) reach them.
   next_key = false,
   prev_key = false,
+  -- Attach an in-process language server offering accept/reject code
+  -- actions (Neovim >= 0.10).
+  lsp = true,
   -- Publish marks as vim.diagnostic entries (source "editmarks").
   diagnostics = {
     enabled = true,
@@ -641,6 +644,9 @@ function M.attach(bufnr)
   M.refresh(bufnr)
   if M.config.default_mappings then
     set_mappings(bufnr)
+  end
+  if M.config.lsp then
+    require("editmarks.lsp").attach(bufnr)
   end
 end
 

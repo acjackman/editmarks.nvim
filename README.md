@@ -22,6 +22,9 @@ Features:
   `]d` / `[d`, `vim.diagnostic.setqflist()`, Trouble, pickers and the
   statusline treat them alongside diagnostics from any LSP or linter you
   attach to the buffer (a grammar or spelling LSP, say).
+- Runs a small in-process language server (no external binary) offering
+  accept/reject as code actions, so they appear in `vim.lsp.buf.code_action()`
+  / `<leader>ca` next to actions from other servers.
 - Wrap a selection (or a motion) as a deletion, typo, comment or insertion;
   insert an insertion or comment at the cursor.
 - List the marks of a buffer, or of every Org file under a directory, in the
@@ -96,6 +99,22 @@ your diagnostic navigation (`]d` / `[d` in Neovim ≥ 0.11 and LazyVim). Set
 diagnostics. org.nvim maps nothing under `<LocalLeader>e`. Set
 `default_mappings = false` to map the Lua API yourself.
 
+## Code actions (language server)
+
+In attached buffers editmarks starts a language server named `editmarks`
+that lives inside Neovim: `vim.lsp.start()` takes a Lua function as `cmd`,
+so there is no process to install (the same approach none-ls uses). It
+offers:
+
+- `quickfix` actions for each mark under the cursor or selection:
+  `Accept typo: ect → etc`, `Reject typo: ect → etc`, …
+- `source` actions for the whole buffer: `Accept all editmarks (N)`,
+  `Reject all editmarks (N)` (LazyVim: `<leader>cA`).
+
+Edits go through the normal LSP workspace-edit path, so undo works as
+usual. Set `lsp = false` to skip it; the `\e…` keys and `:Editmarks` do
+the same things without it.
+
 ## Diagnostics
 
 Each mark becomes one diagnostic covering the whole mark:
@@ -146,6 +165,7 @@ require("editmarks").setup({
   prefix = "<LocalLeader>e",
   next_key = false,                 -- e.g. "]e" for mark-only jumps
   prev_key = false,
+  lsp = true,                       -- in-process server with code actions
   diagnostics = {
     enabled = true,
     severity = vim.diagnostic.severity.HINT, -- or { comment = WARN, ... } by kind
