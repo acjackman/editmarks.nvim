@@ -52,7 +52,7 @@ Calling `setup()` is optional: the plugin attaches to the configured
 filetypes with the defaults. With lazy.nvim: >lua
 
   {
-    dir = "~/dev/jackman/editmarks.nvim",
+    "acjackman/editmarks.nvim",
     ft = "org",
     cmd = "Editmarks",
     opts = {},

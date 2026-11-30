@@ -70,7 +70,7 @@ With [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 ```lua
 {
-  dir = "~/dev/jackman/editmarks.nvim", -- local checkout
+  "acjackman/editmarks.nvim",
   ft = "org",
   cmd = "Editmarks",
   opts = {},
@@ -103,7 +103,7 @@ in your lazy.nvim spec, so they show in `:Lazy` and which-key:
 
 ```lua
 {
-  dir = "~/dev/jackman/editmarks.nvim",
+  "acjackman/editmarks.nvim",
   ft = "org",
   cmd = "Editmarks",
   opts = { default_mappings = false },
