@@ -28,6 +28,11 @@ local defaults = {
   -- Optional keys for jumping between marks only. Off by default: marks are
   -- published as diagnostics, so ]d / [d (and any diagnostic UI) reach them.
   next_key = false,
+  -- After accepting/rejecting the mark under the cursor with the mappings,
+  -- move to the next mark.
+  advance = true,
+  -- Single-key review mode (<prefix>e or :Editmarks review).
+  review_keys = { accept = "a", reject = "r", skip = "s", prev = "p", quit = "q" },
   prev_key = false,
   -- Attach an in-process language server offering accept/reject code
   -- actions (Neovim >= 0.10).
@@ -133,6 +138,10 @@ local function resolve_at_cursor(action)
     if cursor <= mark.to then
       apply(bufnr, offsets, text, mark, action)
       M.refresh(bufnr)
+      -- Leave the cursor where the mark began, so advance() finds the next.
+      local srow, scol = to_pos(offsets, mark.from)
+      local line = vim.api.nvim_buf_get_lines(bufnr, srow, srow + 1, false)[1] or ""
+      vim.api.nvim_win_set_cursor(0, { srow + 1, math.max(0, math.min(scol, #line - 1)) })
       return true
     end
   end
@@ -351,6 +360,26 @@ local function jump(forward)
     vim.cmd("normal! m'")
     vim.api.nvim_win_set_cursor(0, { target.srow + 1, target.scol })
   end
+end
+
+--- Move to the first mark at or after the cursor, wrapping to the first
+--- mark. Returns the mark, or nil when the buffer has none.
+function M.advance()
+  local marks = M.marks(0)
+  if #marks == 0 then
+    return nil
+  end
+  local row, col = unpack(vim.api.nvim_win_get_cursor(0))
+  row = row - 1
+  local target = marks[1]
+  for _, m in ipairs(marks) do
+    if m.srow > row or (m.srow == row and m.scol >= col) then
+      target = m
+      break
+    end
+  end
+  vim.api.nvim_win_set_cursor(0, { target.srow + 1, target.scol })
+  return target
 end
 
 --- Jump to the [count]th next mark (wraps when 'wrapscan' is set).
@@ -600,8 +629,18 @@ local function set_mappings(bufnr)
   local p = M.config.prefix
   map("n", M.config.next_key, M.next, "Editmarks: next mark")
   map("n", M.config.prev_key, M.prev, "Editmarks: previous mark")
-  map("n", p .. "a", M.accept, "Editmarks: accept mark")
-  map("n", p .. "r", M.reject, "Editmarks: reject mark")
+  local function resolve_then_advance(f)
+    return function()
+      if f() and M.config.advance then
+        M.advance()
+      end
+    end
+  end
+  map("n", p .. "a", resolve_then_advance(M.accept), "Editmarks: accept mark")
+  map("n", p .. "r", resolve_then_advance(M.reject), "Editmarks: reject mark")
+  map("n", p .. "e", function()
+    require("editmarks.review").start()
+  end, "Editmarks: review marks one key at a time")
   map("x", p .. "a", ":Editmarks accept<CR>", "Editmarks: accept marks in selection")
   map("x", p .. "r", ":Editmarks reject<CR>", "Editmarks: reject marks in selection")
   map("n", p .. "A", M.accept_all, "Editmarks: accept all")

@@ -83,6 +83,7 @@ Buffer-local, in attached buffers. `<prefix>` is `<LocalLeader>e` by default
 
 | Mapping              | Mode | Action                                        |
 | -------------------- | ---- | --------------------------------------------- |
+| `<prefix>e`          | n    | Review mode: one key per mark (see below)     |
 | `<prefix>a`          | n, x | Accept mark under cursor / marks in selection |
 | `<prefix>r`          | n, x | Reject mark under cursor / marks in selection |
 | `<prefix>A`          | n    | Accept all marks in the buffer                |
@@ -132,6 +133,27 @@ virtual text; change it with `diagnostics.config`. Filter by source to see
 only marks, e.g.
 `vim.diagnostic.setqflist({ namespace = require("editmarks").diagnostic_namespace })`.
 
+With `advance = true` (default), `<prefix>a` / `<prefix>r` on a mark move
+to the next mark afterwards, so repeating `<prefix>a` walks the buffer.
+
+### Review mode
+
+`<prefix>e` (or `:Editmarks review`) jumps to the next mark and, until you
+quit, takes over a few Normal-mode keys in that buffer:
+
+| Key            | Action                          |
+| -------------- | ------------------------------- |
+| `a`            | accept, go to next mark         |
+| `r`            | reject, go to next mark         |
+| `s`            | skip to next mark               |
+| `p`            | back to previous mark           |
+| `q` / `<Esc>`  | quit                            |
+
+The command line shows `[2/5] typo: teh → the` and the keys. Review ends
+by itself when no marks are left or you leave the buffer, and your own maps
+on those keys come back. `u` undoes as usual. Change the keys with
+`review_keys`.
+
 ## Commands
 
 `:Editmarks {subcommand}`:
@@ -146,6 +168,7 @@ only marks, e.g.
 | `comment [text]`    | Comment at the cursor; with a range, wrap selection      |
 | `delete`            | Wrap the last Visual selection as a deletion             |
 | `typo [new]`        | Wrap the last Visual selection as a typo                 |
+| `review`            | Start review mode                                        |
 | `list`              | Marks of the current buffer → quickfix                   |
 | `list-dir [dir]`    | Marks of every `*.org` file under `dir` (cwd) → quickfix |
 
@@ -164,6 +187,8 @@ require("editmarks").setup({
   default_mappings = true,
   prefix = "<LocalLeader>e",
   next_key = false,                 -- e.g. "]e" for mark-only jumps
+  advance = true,                   -- <prefix>a/r move to the next mark
+  review_keys = { accept = "a", reject = "r", skip = "s", prev = "p", quit = "q" },
   prev_key = false,
   lsp = true,                       -- in-process server with code actions
   diagnostics = {

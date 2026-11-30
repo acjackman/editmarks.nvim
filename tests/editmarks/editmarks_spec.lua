@@ -586,6 +586,76 @@ describe("editmarks", function()
     end)
   end)
 
+  describe("review mode", function()
+    local review = require("editmarks.review")
+
+    local function press(keys)
+      vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "x", false)
+    end
+
+    after_each(function()
+      review.stop()
+    end)
+
+    it("resolves marks one key each and stops when none are left", function()
+      set_buf({ "x @@+a+@@ y @@-b-@@", "@@~c|d~@@ @@>e<@@ z" })
+      vim.api.nvim_win_set_cursor(0, { 1, 0 })
+      review.start()
+      assert.are.same({ 1, 2 }, vim.api.nvim_win_get_cursor(0))
+      press("a") -- accept insertion
+      press("s") -- skip deletion
+      press("a") -- accept typo
+      press("r") -- reject comment
+      assert.are.same({ "x a y @@-b-@@", "d  z" }, get_buf())
+      assert.is_true(review.active())
+      press("a") -- wraps back to the skipped deletion
+      assert.are.same({ "x a y ", "d  z" }, get_buf())
+      assert.is_false(review.active())
+    end)
+
+    it("goes back with p", function()
+      set_buf({ "@@+a+@@ @@+b+@@" })
+      vim.api.nvim_win_set_cursor(0, { 1, 0 })
+      review.start()
+      press("s")
+      assert.are.same({ 1, 8 }, vim.api.nvim_win_get_cursor(0))
+      press("p")
+      assert.are.same({ 1, 0 }, vim.api.nvim_win_get_cursor(0))
+    end)
+
+    it("restores the keys it took over on quit", function()
+      set_buf({ "@@+a+@@" })
+      vim.keymap.set("n", "s", "<Nop>", { buffer = 0, desc = "mine" })
+      review.start()
+      assert.are.equal("Editmarks review: skip to next", vim.fn.maparg("s", "n", false, true).desc)
+      press("q")
+      assert.is_false(review.active())
+      assert.are.equal("mine", vim.fn.maparg("s", "n", false, true).desc)
+      assert.are.equal("", vim.fn.maparg("a", "n"))
+      assert.are.same({ "@@+a+@@" }, get_buf())
+    end)
+
+    it("handles adjacent marks", function()
+      set_buf({ "@@-a-@@@@-b-@@" })
+      vim.api.nvim_win_set_cursor(0, { 1, 0 })
+      review.start()
+      press("a")
+      press("r")
+      assert.are.same({ "b" }, get_buf())
+    end)
+  end)
+
+  describe("advance after resolving", function()
+    it("moves to the next mark after accepting with the mapping", function()
+      set_buf({ "@@+a+@@ x @@-b-@@" })
+      vim.bo.filetype = "org"
+      vim.api.nvim_win_set_cursor(0, { 1, 0 })
+      vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("\\ea", true, false, true), "x", false)
+      assert.are.same({ "a x @@-b-@@" }, get_buf())
+      assert.are.same({ 1, 4 }, vim.api.nvim_win_get_cursor(0))
+    end)
+  end)
+
   describe("attaching", function()
     it("attaches org buffers by filetype", function()
       set_buf({ "@@+a+@@" })
