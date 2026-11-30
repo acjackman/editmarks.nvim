@@ -1,0 +1,79 @@
+{
+  // Renovate config. Goal: keep GitHub Actions and the CI toolchain current
+  // with little hands-on work. Mergify (.mergify.yml) merges the PRs.
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: [
+    "config:recommended",
+    // Pin every `uses: foo/bar@v1` to a full SHA, keeping the tag as a
+    // trailing comment. Renovate updates both atomically.
+    "helpers:pinGitHubActionDigests",
+  ],
+
+  timezone: "Etc/UTC",
+  schedule: ["before 6am on monday"],
+
+  dependencyDashboard: true,
+
+  // Mergify already rebases stale PRs; this keeps Renovate's own diffs current
+  // between rebase passes without fighting Mergify.
+  rebaseWhen: "behind-base-branch",
+
+  reviewers: ["acjackman"],
+  assignees: ["acjackman"],
+
+  // Dodge same-day yanked releases.
+  minimumReleaseAge: "3 days",
+
+  // CVEs cut through the weekly schedule + concurrency limits.
+  vulnerabilityAlerts: {
+    enabled: true,
+  },
+
+  packageRules: [
+    {
+      description: "GitHub Actions bumps",
+      matchManagers: ["github-actions"],
+      labels: ["dependencies", "github_actions", "semver-{{updateType}}"],
+      prConcurrentLimit: 5,
+    },
+    {
+      description: "Keep stylua-action and the stylua binary it installs in one PR.",
+      matchPackageNames: ["JohnnyMorganz/StyLua", "JohnnyMorganz/stylua-action"],
+      groupName: "stylua",
+      labels: ["dependencies", "github_actions", "semver-{{updateType}}"],
+    },
+    {
+      description: "StyLua tags are `vX.Y.Z`; the workflow pins bare `X.Y.Z`.",
+      matchPackageNames: ["JohnnyMorganz/StyLua"],
+      extractVersion: "^v(?<version>.+)$",
+    },
+    {
+      description: "Neovim v0.10.4 in the CI matrix is the minimum supported version. No manager extracts it today; this guards against one starting to.",
+      matchPackageNames: ["neovim/neovim", "neovim"],
+      enabled: false,
+    },
+    {
+      description: "Group every GitHub Actions digest refresh into one PR and auto-merge it. Real version bumps still get individual PRs via the rules above.",
+      matchManagers: ["github-actions"],
+      matchUpdateTypes: ["digest", "pinDigest"],
+      groupName: "github-actions digest pins",
+      automerge: true,
+      labels: ["dependencies", "github_actions", "digest"],
+    },
+  ],
+
+  customManagers: [
+    {
+      // Picks up any `# renovate: datasource=... depName=...` annotation
+      // immediately above a YAML key. Used for `version:` inside
+      // stylua-action's `with:` block, where the bumpable version is the
+      // stylua binary — not the action itself.
+      customType: "regex",
+      description: "renovate-annotated versions in workflow files",
+      managerFilePatterns: ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
+      matchStrings: [
+        "# renovate: datasource=(?<datasource>[^\\s]+) depName=(?<depName>[^\\s]+)(?: versioning=(?<versioning>[^\\s]+))?\\s+[^\\s:]+:\\s+v?(?<currentValue>[^\\s]+)",
+      ],
+    },
+  ],
+}
