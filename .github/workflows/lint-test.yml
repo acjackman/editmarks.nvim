@@ -6,10 +6,10 @@ jobs:
     name: stylua
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: JohnnyMorganz/stylua-action@v4
+      - uses: actions/checkout@v7
+      - uses: JohnnyMorganz/stylua-action@v5
         with:
-          version: latest
+          version: 2.6.0 # matches local stylua; bump on purpose
           token: ${{ secrets.GITHUB_TOKEN }}
           args: --color always --check lua plugin tests
 
@@ -22,7 +22,7 @@ jobs:
     name: test (${{ matrix.nvim-versions }})
     steps:
       - name: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - uses: rhysd/action-setup-vim@v1
         with:
