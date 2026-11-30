@@ -586,62 +586,80 @@ describe("editmarks", function()
     end)
   end)
 
-  describe("review mode", function()
-    local review = require("editmarks.review")
-
+  describe("repeat with .", function()
     local function press(keys)
+      vim.cmd("let &undolevels = &undolevels") -- a new undo step per key, as when typing
       vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "x", false)
     end
 
-    after_each(function()
-      review.stop()
-    end)
-
-    it("resolves marks one key each and stops when none are left", function()
-      set_buf({ "x @@+a+@@ y @@-b-@@", "@@~c|d~@@ @@>e<@@ z" })
+    local function org_buf(lines)
+      set_buf(lines)
+      vim.bo.filetype = "org"
       vim.api.nvim_win_set_cursor(0, { 1, 0 })
-      review.start()
-      assert.are.same({ 1, 2 }, vim.api.nvim_win_get_cursor(0))
-      press("a") -- accept insertion
-      press("s") -- skip deletion
-      press("a") -- accept typo
-      press("r") -- reject comment
-      assert.are.same({ "x a y @@-b-@@", "d  z" }, get_buf())
-      assert.is_true(review.active())
-      press("a") -- wraps back to the skipped deletion
-      assert.are.same({ "x a y ", "d  z" }, get_buf())
-      assert.is_false(review.active())
+    end
+
+    it("accepts the next mark each time . is pressed", function()
+      org_buf({ "x @@~teh|the~@@ y @@~ect|etc~@@", "@@~adn|and~@@ z" })
+      press("\\ea")
+      assert.are.same({ "x @@~teh|the~@@ y @@~ect|etc~@@", "@@~adn|and~@@ z" }, get_buf()) -- cursor was not on a mark
+      vim.api.nvim_win_set_cursor(0, { 1, 2 })
+      press("\\ea")
+      press(".")
+      press(".")
+      assert.are.same({ "x the y etc", "and z" }, get_buf())
     end)
 
-    it("goes back with p", function()
-      set_buf({ "@@+a+@@ @@+b+@@" })
-      vim.api.nvim_win_set_cursor(0, { 1, 0 })
-      review.start()
-      press("s")
-      assert.are.same({ 1, 8 }, vim.api.nvim_win_get_cursor(0))
-      press("p")
-      assert.are.same({ 1, 0 }, vim.api.nvim_win_get_cursor(0))
-    end)
-
-    it("restores the keys it took over on quit", function()
-      set_buf({ "@@+a+@@" })
-      vim.keymap.set("n", "s", "<Nop>", { buffer = 0, desc = "mine" })
-      review.start()
-      assert.are.equal("Editmarks review: skip to next", vim.fn.maparg("s", "n", false, true).desc)
-      press("q")
-      assert.is_false(review.active())
-      assert.are.equal("mine", vim.fn.maparg("s", "n", false, true).desc)
-      assert.are.equal("", vim.fn.maparg("a", "n"))
-      assert.are.same({ "@@+a+@@" }, get_buf())
+    it("repeats rejects too, and undo works per step", function()
+      org_buf({ "@@+a+@@ @@+b+@@ @@+c+@@" })
+      press("\\er")
+      press(".")
+      assert.are.same({ "  @@+c+@@" }, get_buf())
+      vim.cmd("silent undo")
+      assert.are.same({ " @@+b+@@ @@+c+@@" }, get_buf())
     end)
 
     it("handles adjacent marks", function()
-      set_buf({ "@@-a-@@@@-b-@@" })
+      org_buf({ "@@-a-@@@@-b-@@" })
+      press("\\ea")
+      press(".")
+      assert.are.same({ "" }, get_buf())
+    end)
+
+    it("maps next/previous mark under the prefix", function()
+      org_buf({ "@@+a+@@ @@+b+@@" })
+      press("\\en")
+      assert.are.same({ 1, 8 }, vim.api.nvim_win_get_cursor(0))
+      press("\\ep")
+      assert.are.same({ 1, 0 }, vim.api.nvim_win_get_cursor(0))
+    end)
+  end)
+
+  describe("review", function()
+    it("opens which-key's loop on the prefix", function()
+      local shown
+      package.loaded["which-key"] = {
+        show = function(opts)
+          shown = opts
+        end,
+      }
+      set_buf({ "x @@+a+@@" })
       vim.api.nvim_win_set_cursor(0, { 1, 0 })
-      review.start()
-      press("a")
-      press("r")
-      assert.are.same({ "b" }, get_buf())
+      em.review()
+      package.loaded["which-key"] = nil
+      assert.are.same({ keys = "<LocalLeader>e", loop = true }, shown)
+      assert.are.same({ 1, 2 }, vim.api.nvim_win_get_cursor(0)) -- moved to the first mark
+    end)
+
+    it("warns without which-key", function()
+      package.loaded["which-key"] = nil
+      local orig, msg = vim.notify, nil
+      vim.notify = function(m)
+        msg = m
+      end
+      set_buf({ "x @@+a+@@" })
+      em.review()
+      vim.notify = orig
+      assert.is_truthy(msg:find("which-key", 1, true))
     end)
   end)
 

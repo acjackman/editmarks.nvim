@@ -83,9 +83,11 @@ Buffer-local, in attached buffers. `<prefix>` is `<LocalLeader>e` by default
 
 | Mapping              | Mode | Action                                        |
 | -------------------- | ---- | --------------------------------------------- |
-| `<prefix>e`          | n    | Review mode: one key per mark (see below)     |
-| `<prefix>a`          | n, x | Accept mark under cursor / marks in selection |
-| `<prefix>r`          | n, x | Reject mark under cursor / marks in selection |
+| `<prefix>a`          | n, x | Accept mark under cursor (`.` repeats) / marks in selection |
+| `<prefix>r`          | n, x | Reject mark under cursor (`.` repeats) / marks in selection |
+| `<prefix>n`          | n    | Next mark                                     |
+| `<prefix>p`          | n    | Previous mark                                 |
+| `<prefix>e`          | n    | Review: which-key loop over the prefix        |
 | `<prefix>A`          | n    | Accept all marks in the buffer                |
 | `<prefix>R`          | n    | Reject all marks in the buffer                |
 | `<prefix>i`          | n, x | Insertion at cursor (Insert mode) / wrap      |
@@ -133,26 +135,17 @@ virtual text; change it with `diagnostics.config`. Filter by source to see
 only marks, e.g.
 `vim.diagnostic.setqflist({ namespace = require("editmarks").diagnostic_namespace })`.
 
-With `advance = true` (default), `<prefix>a` / `<prefix>r` on a mark move
-to the next mark afterwards, so repeating `<prefix>a` walks the buffer.
+`<prefix>a` / `<prefix>r` move to the next mark afterwards
+(`advance = true`), and `.` repeats them: press `<prefix>a` once, then `.`
+for each further mark you want to accept, `<prefix>n` to skip one. Each
+step is its own undo.
 
-### Review mode
+### Review (which-key loop)
 
-`<prefix>e` (or `:Editmarks review`) jumps to the next mark and, until you
-quit, takes over a few Normal-mode keys in that buffer:
-
-| Key            | Action                          |
-| -------------- | ------------------------------- |
-| `a`            | accept, go to next mark         |
-| `r`            | reject, go to next mark         |
-| `s`            | skip to next mark               |
-| `p`            | back to previous mark           |
-| `q` / `<Esc>`  | quit                            |
-
-The command line shows `[2/5] typo: teh → the` and the keys. Review ends
-by itself when no marks are left or you leave the buffer, and your own maps
-on those keys come back. `u` undoes as usual. Change the keys with
-`review_keys`.
+`<prefix>e` (or `:Editmarks review`) moves to the next mark and opens
+[which-key](https://github.com/folke/which-key.nvim)'s menu for the prefix
+in loop mode ("hydra"): the menu stays open, so `a`, `r`, `n`, `p` act on
+mark after mark until `<Esc>`. Needs which-key v3 (LazyVim ships it).
 
 ## Commands
 
@@ -168,7 +161,7 @@ on those keys come back. `u` undoes as usual. Change the keys with
 | `comment [text]`    | Comment at the cursor; with a range, wrap selection      |
 | `delete`            | Wrap the last Visual selection as a deletion             |
 | `typo [new]`        | Wrap the last Visual selection as a typo                 |
-| `review`            | Start review mode                                        |
+| `review`            | which-key loop over the prefix (see above)               |
 | `list [kinds]`      | Marks of the current buffer → quickfix                   |
 | `list-dir [kinds] [dir]` | Marks of every `*.org` file under `dir` (cwd) → quickfix |
 
@@ -198,7 +191,6 @@ require("editmarks").setup({
   prefix = "<LocalLeader>e",
   next_key = false,                 -- e.g. "]e" for mark-only jumps
   advance = true,                   -- <prefix>a/r move to the next mark
-  review_keys = { accept = "a", reject = "r", skip = "s", prev = "p", quit = "q" },
   prev_key = false,
   lsp = true,                       -- in-process server with code actions
   diagnostics = {

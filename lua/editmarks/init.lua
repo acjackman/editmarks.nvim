@@ -31,8 +31,6 @@ local defaults = {
   -- After accepting/rejecting the mark under the cursor with the mappings,
   -- move to the next mark.
   advance = true,
-  -- Single-key review mode (<prefix>e or :Editmarks review).
-  review_keys = { accept = "a", reject = "r", skip = "s", prev = "p", quit = "q" },
   prev_key = false,
   -- Attach an in-process language server offering accept/reject code
   -- actions (Neovim >= 0.10).
@@ -674,6 +672,41 @@ function M.list_dir(dir, kinds)
   return items
 end
 
+-- Repeat and review -------------------------------------------------------
+
+local repeat_action
+
+--- Expression mapping that accepts/rejects the mark under the cursor (and
+--- advances, if configured) in a way `.` repeats: it runs as an operator
+--- via 'operatorfunc', so `.` replays it at the new cursor position.
+function M.repeatable(action)
+  repeat_action = action
+  vim.go.operatorfunc = "v:lua.require'editmarks'._repeat_op"
+  return "g@l"
+end
+
+function M._repeat_op()
+  if M[repeat_action]() and M.config.advance then
+    M.advance()
+  end
+end
+
+--- Review marks one key at a time: keeps which-key's menu for the prefix
+--- open (its "hydra" loop), so a / r / n / p act and the menu stays until
+--- <Esc>. Needs folke/which-key.nvim v3.
+function M.review()
+  local ok, wk = pcall(require, "which-key")
+  if not ok or not wk.show then
+    vim.notify("editmarks: review needs which-key.nvim; use <prefix>a then . instead", vim.log.levels.WARN)
+    return
+  end
+  if not M.advance() then
+    vim.notify("editmarks: no marks in buffer", vim.log.levels.INFO)
+    return
+  end
+  wk.show({ keys = M.config.prefix, loop = true })
+end
+
 -- Setup -----------------------------------------------------------------------
 
 local function set_mappings(bufnr)
@@ -686,18 +719,15 @@ local function set_mappings(bufnr)
   local p = M.config.prefix
   map("n", M.config.next_key, M.next, "Editmarks: next mark")
   map("n", M.config.prev_key, M.prev, "Editmarks: previous mark")
-  local function resolve_then_advance(f)
-    return function()
-      if f() and M.config.advance then
-        M.advance()
-      end
-    end
-  end
-  map("n", p .. "a", resolve_then_advance(M.accept), "Editmarks: accept mark")
-  map("n", p .. "r", resolve_then_advance(M.reject), "Editmarks: reject mark")
-  map("n", p .. "e", function()
-    require("editmarks.review").start()
-  end, "Editmarks: review marks one key at a time")
+  map("n", p .. "a", function()
+    return M.repeatable("accept")
+  end, "Editmarks: accept mark (. repeats)", { expr = true })
+  map("n", p .. "r", function()
+    return M.repeatable("reject")
+  end, "Editmarks: reject mark (. repeats)", { expr = true })
+  map("n", p .. "n", M.next, "Editmarks: next mark")
+  map("n", p .. "p", M.prev, "Editmarks: previous mark")
+  map("n", p .. "e", M.review, "Editmarks: review (which-key loop)")
   map("x", p .. "a", ":Editmarks accept<CR>", "Editmarks: accept marks in selection")
   map("x", p .. "r", ":Editmarks reject<CR>", "Editmarks: reject marks in selection")
   map("n", p .. "A", M.accept_all, "Editmarks: accept all")
@@ -740,6 +770,10 @@ function M.attach(bufnr)
   M.refresh(bufnr)
   if M.config.default_mappings then
     set_mappings(bufnr)
+    -- Name the prefix group in which-key, if it is installed and loaded.
+    if package.loaded["which-key"] then
+      pcall(require("which-key").add, { { M.config.prefix, group = "editmarks", buffer = bufnr } })
+    end
   end
   if M.config.lsp then
     require("editmarks.lsp").attach(bufnr)

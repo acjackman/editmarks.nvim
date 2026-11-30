@@ -79,8 +79,8 @@ local subcommands = {
   list = function(em, opts)
     em.list(0, (kinds_and_rest(em, opts)))
   end,
-  review = function()
-    require("editmarks.review").start()
+  review = function(em)
+    em.review()
   end,
   ["list-dir"] = function(em, opts)
     local kinds, dir = kinds_and_rest(em, opts)
