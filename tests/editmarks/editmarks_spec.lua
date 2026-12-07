@@ -304,6 +304,20 @@ describe("editmarks", function()
       assert.are.same({ "use =x=" }, bodies("@@+use =x=+@@", "org"))
     end)
 
+    -- Edits and discussions around code blocks are marks; only marks inside
+    -- code are ignored.
+    it("keeps marks that wrap whole code blocks", function()
+      local md = "@@-old example:\n```lua\nx = 1\n```\n-@@ @@>why this block?\n```\ny\n```\n<@@"
+      assert.are.same(
+        { "delete", "comment" },
+        vim.tbl_map(function(m)
+          return m.kind
+        end, parser.scan(md, nil, "markdown"))
+      )
+      local org = "@@>(AJ) is this right?\n#+begin_src lua\nx = 1\n#+end_src\n<@@"
+      assert.are.equal(1, #parser.scan(org, nil, "org"))
+    end)
+
     it("skips CriticMarkup in code too", function()
       assert.are.same({ "b" }, bodies("`{++a++}` {++b++}", "markdown", { "critic" }))
     end)

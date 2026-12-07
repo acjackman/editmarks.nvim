@@ -53,7 +53,8 @@ The "universal" scimax format:
 - Marks inside code are text about marks, not marks, and are ignored. Org:
   `#+begin_…`/`#+end_…` blocks, `=verbatim=`, `~code~`. Markdown: ` ``` ` and
   `~~~` fences, `` `code spans` ``. Inline code may wrap lines within a
-  paragraph (Org: one line break at most). A mark's own `~` (`@@~old|new~@@`) is never
+  paragraph (Org: one line break at most). Marks around code, even whole
+  blocks, still count. A mark's own `~` (`@@~old|new~@@`) is never
   read as Org `~code~`.
 
 ### CriticMarkup
