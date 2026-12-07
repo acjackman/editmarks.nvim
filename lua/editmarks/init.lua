@@ -88,8 +88,31 @@ local function to_pos(offsets, offset)
   return lo - 1, offset - offsets[lo]
 end
 
-local function scan(text)
-  return parser.scan(text, M.config.formats)
+-- Which code rules apply (marks inside code are skipped): "org", "markdown"
+-- or nil. From a buffer's filetype, or a file's extension.
+local function lang_of_ft(ft)
+  if ft == "org" then
+    return "org"
+  elseif ft == "markdown" or ft:match("^markdown%.") then
+    return "markdown"
+  end
+end
+
+local function lang_of_path(path)
+  local ext = (path:match("%.([%w]+)$") or ""):lower()
+  if ext == "org" then
+    return "org"
+  elseif ext == "md" or ext == "markdown" then
+    return "markdown"
+  end
+end
+
+local function scan(text, lang)
+  return parser.scan(text, M.config.formats, lang)
+end
+
+local function scan_buf(bufnr, text)
+  return scan(text, lang_of_ft(vim.bo[bufnr].filetype))
 end
 
 local function bufnr_of(bufnr)
@@ -105,7 +128,7 @@ function M.marks(bufnr)
   bufnr = bufnr_of(bufnr)
   local text, offsets = buf_text(bufnr)
   local result = {}
-  for _, m in ipairs(scan(text)) do
+  for _, m in ipairs(scan_buf(bufnr, text)) do
     m.srow, m.scol = to_pos(offsets, m.from)
     local erow, ecol = to_pos(offsets, m.to)
     m.erow, m.ecol = erow, ecol + 1
@@ -129,7 +152,7 @@ local function resolve_at_cursor(action)
   local row, col = unpack(vim.api.nvim_win_get_cursor(0))
   local text, offsets = buf_text(bufnr)
   local cursor = offsets[row] + col
-  for _, mark in ipairs(scan(text)) do
+  for _, mark in ipairs(scan_buf(bufnr, text)) do
     if mark.from > cursor then
       break
     end
@@ -200,7 +223,7 @@ local function resolve_range(action, line1, line2, kinds)
   line2 = line2 or #lines
   local from = offsets[line1]
   local to = offsets[line2] + #lines[line2] - 1
-  local marks = scan(text)
+  local marks = scan_buf(bufnr, text)
   local n = 0
   -- Back to front so earlier offsets stay valid.
   for i = #marks, 1, -1 do
@@ -339,7 +362,7 @@ function M.refresh(bufnr)
   end
   vim.api.nvim_buf_clear_namespace(bufnr, ns, 0, -1)
   local text, offsets = buf_text(bufnr)
-  local marks = scan(text)
+  local marks = scan_buf(bufnr, text)
   if M.config.highlight then
     for _, m in ipairs(marks) do
       decorate(bufnr, offsets, m)
@@ -625,7 +648,7 @@ function M.file_items(path, kinds)
   end
   local text, offsets = text_of(lines)
   local items = {}
-  for _, m in ipairs(scan(text)) do
+  for _, m in ipairs(scan(text, lang_of_path(path))) do
     if wanted(set, m) then
       local srow, scol = to_pos(offsets, m.from)
       local erow, ecol = to_pos(offsets, m.to)

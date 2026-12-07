@@ -53,7 +53,119 @@ local function make(text, format, kind, from, close_at, open_len, close_len, sep
   return mark
 end
 
-local function scan_universal(text, out)
+-- Code: text about marks, not marks ----------------------------------------
+--
+-- Marks inside code are ignored. A list of { from, to } byte ranges (1-based,
+-- inclusive, sorted) is built per language:
+--   org       #+begin_… / #+end_… blocks, =verbatim=, ~code~
+--   markdown  ``` and ~~~ fences, `code spans` (any backtick-run length)
+-- Rules match brain's z/scripts/editmarks.lua pre-push check; keep them in step.
+
+-- Org emphasis needs a space, start of line or one of -({'" before its marker.
+-- A mark's own ~ follows @ (or a letter), so @@~old|new~@@ is never ~code~.
+local org_pre = "[%s%-%({'\"]"
+
+local function org_inline(line, base, out)
+  local s = " " .. line -- line start counts as a space
+  local spans = {}
+  for _, m in ipairs({ "=", "~" }) do
+    local pat = org_pre .. "()" .. m .. "[^%s" .. m .. "][^" .. m .. "]-" .. m .. "()"
+    local init = 1
+    while true do
+      local _, _, a, b = s:find(pat, init)
+      if not a then
+        break
+      end
+      local inside = false
+      for _, r in ipairs(spans) do
+        inside = inside or (a >= r[1] and a < r[2])
+      end
+      if not inside then
+        spans[#spans + 1] = { a, b }
+      end
+      init = b
+    end
+  end
+  for _, r in ipairs(spans) do
+    out[#out + 1] = { base + r[1] - 2, base + r[2] - 3 }
+  end
+end
+
+local function md_inline(line, base, out)
+  for a, _, b in line:gmatch("()(`+).-%2()") do
+    out[#out + 1] = { base + a - 1, base + b - 2 }
+  end
+end
+
+local function code_ranges(text, lang)
+  local org = lang == "org"
+  local out = {}
+  local pos, block_from = 1, nil
+  while pos <= #text + 1 do
+    local nl = text:find("\n", pos, true)
+    local e = nl and nl - 1 or #text
+    local line = text:sub(pos, e)
+    if org then
+      local lower = line:lower()
+      if not block_from and lower:match("^%s*#%+begin_") then
+        block_from = pos
+      elseif block_from and lower:match("^%s*#%+end_") then
+        out[#out + 1] = { block_from, e }
+        block_from = nil
+      elseif not block_from then
+        org_inline(line, pos, out)
+      end
+    elseif line:match("^%s*```") or line:match("^%s*~~~") then
+      if block_from then
+        out[#out + 1] = { block_from, e }
+        block_from = nil
+      else
+        block_from = pos
+      end
+    elseif not block_from then
+      md_inline(line, pos, out)
+    end
+    if not nl then
+      break
+    end
+    pos = nl + 1
+  end
+  if block_from then
+    out[#out + 1] = { block_from, #text }
+  end
+  table.sort(out, function(a, b)
+    return a[1] < b[1]
+  end)
+  -- Merge overlaps (an org ~code~ may start inside =verbatim=).
+  local merged = {}
+  for _, r in ipairs(out) do
+    local last = merged[#merged]
+    if last and r[1] <= last[2] then
+      last[2] = math.max(last[2], r[2])
+    else
+      merged[#merged + 1] = { r[1], r[2] }
+    end
+  end
+  return merged
+end
+
+-- The end of the code range holding `pos`, or nil when `pos` is not in code.
+local function code_end(ranges, pos)
+  local lo, hi = 1, #ranges
+  while lo <= hi do
+    local mid = math.floor((lo + hi) / 2)
+    local r = ranges[mid]
+    if pos < r[1] then
+      hi = mid - 1
+    elseif pos > r[2] then
+      lo = mid + 1
+    else
+      return r[2]
+    end
+  end
+end
+
+local function scan_universal(text, out, code)
   local i = 1
   while true do
     local s = text:find("@@", i, true)
@@ -62,7 +174,10 @@ local function scan_universal(text, out)
     end
     local next_i = s + 1
     local spec = universal[text:sub(s + 2, s + 2)]
-    if spec then
+    local skip = code_end(code, s)
+    if skip then
+      next_i = skip + 1
+    elseif spec then
       local close_at = text:find(spec.close, s + 3, true)
       local mark = close_at and make(text, "universal", spec.kind, s, close_at, 3, 3, spec.sep)
       if mark then
@@ -84,7 +199,7 @@ local function scan_universal(text, out)
   end
 end
 
-local function scan_critic(text, out)
+local function scan_critic(text, out, code)
   for _, spec in ipairs(critic) do
     local i = 1
     while true do
@@ -92,16 +207,21 @@ local function scan_critic(text, out)
       if not s then
         break
       end
-      local close_at = text:find(spec.close, s + 3, true)
-      if not close_at then
-        break
-      end
-      local mark = make(text, "critic", spec.kind, s, close_at, 3, 3, spec.sep)
-      if mark then
-        out[#out + 1] = mark
-        i = mark.to + 1
+      local skip = code_end(code, s)
+      if skip then
+        i = skip + 1
       else
-        i = s + 1
+        local close_at = text:find(spec.close, s + 3, true)
+        if not close_at then
+          break
+        end
+        local mark = make(text, "critic", spec.kind, s, close_at, 3, 3, spec.sep)
+        if mark then
+          out[#out + 1] = mark
+          i = mark.to + 1
+        else
+          i = s + 1
+        end
       end
     end
   end
@@ -109,15 +229,18 @@ end
 
 --- All marks in `text`, sorted by position and non-overlapping.
 ---@param text string
+--- Marks inside code (see code_ranges) are skipped.
 ---@param formats? string[] subset of { "universal", "critic" }; default universal only
-function M.scan(text, formats)
+---@param lang? "org"|"markdown" code rules to apply; none when nil
+function M.scan(text, formats, lang)
   formats = formats or { "universal" }
+  local code = (lang == "org" or lang == "markdown") and code_ranges(text, lang) or {}
   local marks = {}
   for _, f in ipairs(formats) do
     if f == "universal" then
-      scan_universal(text, marks)
+      scan_universal(text, marks, code)
     elseif f == "critic" then
-      scan_critic(text, marks)
+      scan_critic(text, marks, code)
     end
   end
   table.sort(marks, function(a, b)

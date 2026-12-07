@@ -50,6 +50,10 @@ The "universal" scimax format:
   `author` in the config and new comments get that prefix.
 - Org inline export snippets, `@@backend:value@@` (e.g. `@@html:<b>@@`), are
   never read as editmarks.
+- Marks inside code are text about marks, not marks, and are ignored. Org:
+  `#+begin_…`/`#+end_…` blocks, `=verbatim=`, `~code~`. Markdown: ` ``` ` and
+  `~~~` fences, `` `code spans` ``. A mark's own `~` (`@@~old|new~@@`) is never
+  read as Org `~code~`.
 
 ### CriticMarkup
 

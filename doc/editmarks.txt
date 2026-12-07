@@ -41,6 +41,10 @@ Marks do not nest, and may span lines but not blank lines. Org export
 snippets such as `@@html:<b>@@` are never read as marks. By convention an
 author goes inside a comment: `@@>(Author: X) note<@@`.
 
+Marks inside code are ignored: in Org, `#+begin_`/`#+end_` blocks, =verbatim=
+and ~code~; in Markdown, ``` and ~~~ fences and `code spans`. The rules follow
+the buffer's filetype (or, for `:Editmarks list-dir`, the file extension).
+
 CriticMarkup (`{++ ++}`, `{-- --}`, `{>> <<}`, `{~~ ~> ~~}`, `{== ==}`) is
 read when `formats` includes "critic". It is off by default because it
 collides with Org emphasis.
