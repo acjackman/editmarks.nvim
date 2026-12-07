@@ -51,21 +51,38 @@ end
 -- Like Org's default (org-emphasis-regexp-components), it spans at most one
 -- line break.
 local org_pre = "[%s%-%({'\"]"
+-- It closes on a marker after a non-space and before a space, the paragraph's
+-- end or one of -.,:!?;'")}\[ (Org's defaults).
+local org_post = "[%s%-%.,:!?;'\")}\\%[]"
+
+-- The end (exclusive) of the org span opened at `a` by marker `m`, or nil.
+local function org_close(s, a, m)
+  local c = a + 1
+  while true do
+    c = s:find(m, c + 1, true)
+    if not c or select(2, s:sub(a, c):gsub("\n", "")) > 1 then
+      return nil
+    end
+    local post = s:sub(c + 1, c + 1)
+    if not s:sub(c - 1, c - 1):match("%s") and (post == "" or post:match(org_post)) then
+      return c + 1
+    end
+  end
+end
 
 local function org_inline(para, base, out)
   local s = " " .. para -- paragraph start counts as a space
   local spans = {}
   -- =verbatim= first, blanked so a ~ inside it opens nothing.
   for _, m in ipairs({ "=", "~" }) do
-    local pat = org_pre .. "()" .. m .. "[^%s" .. m .. "][^" .. m .. "]-" .. m .. "()"
     local init = 1
     while true do
-      local _, _, a, b = s:find(pat, init)
+      local _, _, a = s:find(org_pre .. "()" .. m .. "[^%s" .. m .. "]", init)
       if not a then
         break
       end
-      local _, breaks = s:sub(a, b - 1):gsub("\n", "")
-      if breaks > 1 then
+      local b = org_close(s, a, m)
+      if not b then
         init = a -- this opener has no close in reach; try the next
       else
         spans[#spans + 1] = { a, b }

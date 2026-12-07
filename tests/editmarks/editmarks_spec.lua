@@ -285,6 +285,13 @@ describe("editmarks", function()
       assert.are.same({}, bodies("=a ~b= ~@@+x+@@~", "org"))
     end)
 
+    it("closes org code only on a marker org would close on", function()
+      -- The ~ in "@@~a" and "b~@@" is followed by a letter or @, so it does not close.
+      assert.are.same({}, bodies("~@@~a|b~@@ @@+x+@@~", "org"))
+      assert.are.same({ "z" }, bodies("=@@+x+@@ a=b=, @@+z+@@", "org"))
+      assert.are.same({ "z" }, bodies("~a~ @@+z+@@", "org"))
+    end)
+
     it("keeps the byte before org ~code~ as written after =verbatim=", function()
       assert.are.same({ "x" }, bodies("=a=~@@+x+@@~", "org"))
     end)
