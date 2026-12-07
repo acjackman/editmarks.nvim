@@ -44,6 +44,7 @@ author goes inside a comment: `@@>(Author: X) note<@@`.
 Marks inside code are ignored: in Org, `#+begin_`/`#+end_` blocks, =verbatim=
 and ~code~; in Markdown, ``` and ~~~ fences and `code spans`. The rules follow
 the buffer's filetype (or, for `:Editmarks list-dir`, the file extension).
+Inline code may wrap lines within a paragraph (Org: one line break at most).
 
 CriticMarkup (`{++ ++}`, `{-- --}`, `{>> <<}`, `{~~ ~> ~~}`, `{== ==}`) is
 read when `formats` includes "critic". It is off by default because it

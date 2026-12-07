@@ -264,6 +264,17 @@ describe("editmarks", function()
       assert.are.same({ "z" }, bodies("`@@>q<@@` ``@@~a|b~@@ ` x`` @@+z+@@", "markdown"))
     end)
 
+    it("follows markdown code spans across lines, not blank lines", function()
+      assert.are.same({ "z" }, bodies("`a\n@@+x+@@\nb` @@+z+@@", "markdown"))
+      assert.are.same({ "x", "y" }, bodies("`a\n\n@@+x+@@ @@+y+@@", "markdown"))
+    end)
+
+    it("follows org code across one line break, not two", function()
+      assert.are.same({ "z" }, bodies("=a\n@@+x+@@= @@+z+@@", "org"))
+      assert.are.same({ "x", "z" }, bodies("~a\nb\n@@+x+@@~ @@+z+@@", "org"))
+      assert.are.same({ "x" }, bodies("=a\n\n@@+x+@@=", "org"))
+    end)
+
     it("keeps marks that contain code", function()
       assert.are.same({ "use `x`" }, bodies("@@+use `x`+@@", "markdown"))
       assert.are.same({ "use =x=" }, bodies("@@+use =x=+@@", "org"))

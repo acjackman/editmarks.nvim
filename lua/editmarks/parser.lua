@@ -56,17 +56,22 @@ end
 -- Code: text about marks, not marks ----------------------------------------
 --
 -- Marks inside code are ignored. A list of { from, to } byte ranges (1-based,
--- inclusive, sorted) is built per language:
+-- inclusive, sorted, merged) is built per language:
 --   org       #+begin_… / #+end_… blocks, =verbatim=, ~code~
 --   markdown  ``` and ~~~ fences, `code spans` (any backtick-run length)
 -- Rules match brain's z/scripts/editmarks.lua pre-push check; keep them in step.
 
+-- Code spans are matched over a whole paragraph, so they may wrap lines but
+-- never cross a blank line or a block (as marks themselves).
+
 -- Org emphasis needs a space, start of line or one of -({'" before its marker.
 -- A mark's own ~ follows @ (or a letter), so @@~old|new~@@ is never ~code~.
+-- Like Org's default (org-emphasis-regexp-components), it spans at most one
+-- line break.
 local org_pre = "[%s%-%({'\"]"
 
-local function org_inline(line, base, out)
-  local s = " " .. line -- line start counts as a space
+local function org_inline(para, base, out)
+  local s = " " .. para -- paragraph start counts as a space
   local spans = {}
   for _, m in ipairs({ "=", "~" }) do
     local pat = org_pre .. "()" .. m .. "[^%s" .. m .. "][^" .. m .. "]-" .. m .. "()"
@@ -76,14 +81,19 @@ local function org_inline(line, base, out)
       if not a then
         break
       end
+      local _, breaks = s:sub(a, b - 1):gsub("\n", "")
       local inside = false
       for _, r in ipairs(spans) do
         inside = inside or (a >= r[1] and a < r[2])
       end
-      if not inside then
-        spans[#spans + 1] = { a, b }
+      if breaks > 1 then
+        init = a -- this opener has no close in reach; try the next
+      else
+        if not inside then
+          spans[#spans + 1] = { a, b }
+        end
+        init = b
       end
-      init = b
     end
   end
   for _, r in ipairs(spans) do
@@ -91,45 +101,58 @@ local function org_inline(line, base, out)
   end
 end
 
-local function md_inline(line, base, out)
-  for a, _, b in line:gmatch("()(`+).-%2()") do
+local function md_inline(para, base, out)
+  for a, _, b in para:gmatch("()(`+).-%2()") do
     out[#out + 1] = { base + a - 1, base + b - 2 }
   end
 end
 
 local function code_ranges(text, lang)
   local org = lang == "org"
+  local inline = org and org_inline or md_inline
   local out = {}
   local pos, block_from = 1, nil
+  local para_from, para_to -- the paragraph being gathered
+  local function flush()
+    if para_from then
+      inline(text:sub(para_from, para_to), para_from, out)
+      para_from = nil
+    end
+  end
   while pos <= #text + 1 do
     local nl = text:find("\n", pos, true)
     local e = nl and nl - 1 or #text
     local line = text:sub(pos, e)
+    local opens, closes
     if org then
       local lower = line:lower()
-      if not block_from and lower:match("^%s*#%+begin_") then
-        block_from = pos
-      elseif block_from and lower:match("^%s*#%+end_") then
-        out[#out + 1] = { block_from, e }
-        block_from = nil
-      elseif not block_from then
-        org_inline(line, pos, out)
-      end
-    elseif line:match("^%s*```") or line:match("^%s*~~~") then
-      if block_from then
-        out[#out + 1] = { block_from, e }
-        block_from = nil
-      else
-        block_from = pos
-      end
+      opens = not block_from and lower:match("^%s*#%+begin_")
+      closes = block_from and lower:match("^%s*#%+end_")
+    else
+      local fence = line:match("^%s*```") or line:match("^%s*~~~")
+      opens = fence and not block_from
+      closes = fence and block_from
+    end
+    if opens then
+      flush()
+      block_from = pos
+    elseif closes then
+      out[#out + 1] = { block_from, e }
+      block_from = nil
     elseif not block_from then
-      md_inline(line, pos, out)
+      if line:match("^%s*$") then
+        flush()
+      else
+        para_from = para_from or pos
+        para_to = e
+      end
     end
     if not nl then
       break
     end
     pos = nl + 1
   end
+  flush()
   if block_from then
     out[#out + 1] = { block_from, #text }
   end
