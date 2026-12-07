@@ -35,24 +35,6 @@ local function crosses_paragraph(text, from, to)
   return text:sub(from, to):find("\n[ \t]*\n") ~= nil
 end
 
--- Build a mark from an opening position and the start of its closing
--- delimiter, or return nil when it is not a valid mark.
-local function make(text, format, kind, from, close_at, open_len, close_len, sep)
-  local to = close_at + close_len - 1
-  if crosses_paragraph(text, from, to) then
-    return nil
-  end
-  local mark = { kind = kind, format = format, from = from, to = to, open_len = open_len, close_len = close_len }
-  if sep then
-    local s = text:find(sep, from + open_len, true)
-    if not s or s + #sep > close_at then
-      return nil
-    end
-    mark.sep, mark.sep_len = s, #sep
-  end
-  return mark
-end
-
 -- Code: text about marks, not marks ----------------------------------------
 --
 -- Marks inside code are ignored. A list of { from, to } byte ranges (1-based,
@@ -73,6 +55,7 @@ local org_pre = "[%s%-%({'\"]"
 local function org_inline(para, base, out)
   local s = " " .. para -- paragraph start counts as a space
   local spans = {}
+  -- =verbatim= first, blanked so a ~ inside it opens nothing.
   for _, m in ipairs({ "=", "~" }) do
     local pat = org_pre .. "()" .. m .. "[^%s" .. m .. "][^" .. m .. "]-" .. m .. "()"
     local init = 1
@@ -82,16 +65,12 @@ local function org_inline(para, base, out)
         break
       end
       local _, breaks = s:sub(a, b - 1):gsub("\n", "")
-      local inside = false
-      for _, r in ipairs(spans) do
-        inside = inside or (a >= r[1] and a < r[2])
-      end
       if breaks > 1 then
         init = a -- this opener has no close in reach; try the next
       else
-        if not inside then
-          spans[#spans + 1] = { a, b }
-        end
+        spans[#spans + 1] = { a, b }
+        -- "x", not a space: the byte after a span must not pass for org_pre.
+        s = s:sub(1, a - 1) .. s:sub(a, b - 1):gsub("[^\n]", "x") .. s:sub(b)
         init = b
       end
     end
@@ -188,6 +167,36 @@ local function code_end(ranges, pos)
   end
 end
 
+-- The first `close` (or separator) at or after `init` that is not in code.
+local function find_close(text, close, init, code)
+  while true do
+    local at = text:find(close, init, true)
+    local skip = at and code_end(code, at)
+    if not skip then
+      return at
+    end
+    init = skip + 1
+  end
+end
+
+-- Build a mark from an opening position and the start of its closing
+-- delimiter, or return nil when it is not a valid mark.
+local function make(text, code, format, kind, from, close_at, open_len, close_len, sep)
+  local to = close_at + close_len - 1
+  if crosses_paragraph(text, from, to) then
+    return nil
+  end
+  local mark = { kind = kind, format = format, from = from, to = to, open_len = open_len, close_len = close_len }
+  if sep then
+    local s = find_close(text, sep, from + open_len, code)
+    if not s or s + #sep > close_at then
+      return nil
+    end
+    mark.sep, mark.sep_len = s, #sep
+  end
+  return mark
+end
+
 local function scan_universal(text, out, code)
   local i = 1
   while true do
@@ -201,8 +210,8 @@ local function scan_universal(text, out, code)
     if skip then
       next_i = skip + 1
     elseif spec then
-      local close_at = text:find(spec.close, s + 3, true)
-      local mark = close_at and make(text, "universal", spec.kind, s, close_at, 3, 3, spec.sep)
+      local close_at = find_close(text, spec.close, s + 3, code)
+      local mark = close_at and make(text, code, "universal", spec.kind, s, close_at, 3, 3, spec.sep)
       if mark then
         out[#out + 1] = mark
         next_i = mark.to + 1
@@ -234,11 +243,11 @@ local function scan_critic(text, out, code)
       if skip then
         i = skip + 1
       else
-        local close_at = text:find(spec.close, s + 3, true)
+        local close_at = find_close(text, spec.close, s + 3, code)
         if not close_at then
           break
         end
-        local mark = make(text, "critic", spec.kind, s, close_at, 3, 3, spec.sep)
+        local mark = make(text, code, "critic", spec.kind, s, close_at, 3, 3, spec.sep)
         if mark then
           out[#out + 1] = mark
           i = mark.to + 1

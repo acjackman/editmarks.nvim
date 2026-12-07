@@ -93,7 +93,7 @@ end
 local function lang_of_ft(ft)
   if ft == "org" then
     return "org"
-  elseif ft == "markdown" or ft:match("^markdown%.") then
+  elseif ft == "markdown" then
     return "markdown"
   end
 end

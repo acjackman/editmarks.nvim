@@ -275,6 +275,30 @@ describe("editmarks", function()
       assert.are.same({ "x" }, bodies("=a\n\n@@+x+@@=", "org"))
     end)
 
+    it("never closes a mark inside code", function()
+      assert.are.same({}, bodies("@@+a\n```\n@@+b+@@\n```", "markdown"))
+      assert.are.same({}, bodies("{++a\n```\n{++b++}\n```", "markdown", { "critic" }))
+      assert.are.same({ "a `+@@` b" }, bodies("@@+a `+@@` b+@@", "markdown"))
+    end)
+
+    it("reads org =verbatim= before ~code~", function()
+      assert.are.same({}, bodies("=a ~b= ~@@+x+@@~", "org"))
+    end)
+
+    it("keeps the byte before org ~code~ as written after =verbatim=", function()
+      assert.are.same({ "x" }, bodies("=a=~@@+x+@@~", "org"))
+    end)
+
+    it("does not split a typo on a separator inside code", function()
+      local text = "@@~`a|b`|new~@@"
+      local m = parser.scan(text, nil, "markdown")[1]
+      assert.are.same("`a|b`", parser.parts(text, m).old)
+    end)
+
+    it("does not close a code span on a shorter backtick run", function()
+      assert.are.same({ "x" }, bodies("before ``@@+x+@@`", "markdown"))
+    end)
+
     it("keeps marks that contain code", function()
       assert.are.same({ "use `x`" }, bodies("@@+use `x`+@@", "markdown"))
       assert.are.same({ "use =x=" }, bodies("@@+use =x=+@@", "org"))
