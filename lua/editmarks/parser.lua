@@ -29,8 +29,8 @@ local critic = {
   { kind = "highlight", open = "{==", close = "==}" },
 }
 
--- Marks never span a blank line. This keeps an unclosed mark from swallowing
--- the rest of the document.
+-- Marks never span a blank line (nor a code block, see wraps_block). This
+-- keeps an unclosed mark from swallowing the rest of the document.
 local function crosses_paragraph(text, from, to)
   return text:sub(from, to):find("\n[ \t]*\n") ~= nil
 end
@@ -55,19 +55,24 @@ local org_pre = "[%s%-%({'\"]"
 -- end or one of -.,:!?;'")}\[ (Org's defaults).
 local org_post = "[%s%-%.,:!?;'\")}\\%[]"
 
--- The end (exclusive) of the org span opened at `a` by marker `m`, or nil.
-local function org_close(s, a, m)
-  local c = a + 1
-  while true do
-    c = s:find(m, c + 1, true)
-    if not c or select(2, s:sub(a, c):gsub("\n", "")) > 1 then
-      return nil
+-- Closer positions for marker `m` in `s` (sorted), and newline counts:
+-- breaks[i] is the number of newlines in s[1..i]. Built once per marker pass
+-- so many unclosed openers stay linear.
+local function org_closers(s, m)
+  local closers, breaks, n = {}, {}, 0
+  for i = 1, #s do
+    local ch = s:sub(i, i)
+    if ch == "\n" then
+      n = n + 1
+    elseif ch == m then
+      local post = s:sub(i + 1, i + 1)
+      if not s:sub(i - 1, i - 1):match("%s") and (post == "" or post:match(org_post)) then
+        closers[#closers + 1] = i
+      end
     end
-    local post = s:sub(c + 1, c + 1)
-    if not s:sub(c - 1, c - 1):match("%s") and (post == "" or post:match(org_post)) then
-      return c + 1
-    end
+    breaks[i] = n
   end
+  return closers, breaks
 end
 
 local function org_inline(para, base, out)
@@ -75,18 +80,25 @@ local function org_inline(para, base, out)
   local spans = {}
   -- =verbatim= first, blanked so a ~ inside it opens nothing.
   for _, m in ipairs({ "=", "~" }) do
+    local closers, breaks = org_closers(s, m)
+    local k = 1 -- closers[k] is the first closer not yet passed
     local init = 1
     while true do
       local _, _, a = s:find(org_pre .. "()" .. m .. "[^%s" .. m .. "]", init)
       if not a then
         break
       end
-      local b = org_close(s, a, m)
-      if not b then
+      while closers[k] and closers[k] < a + 2 do
+        k = k + 1
+      end
+      local c = closers[k]
+      if not c or breaks[c] - breaks[a] > 1 then
         init = a -- this opener has no close in reach; try the next
       else
+        local b = c + 1
         spans[#spans + 1] = { a, b }
         -- "x", not a space: the byte after a span must not pass for org_pre.
+        -- Closers stay valid: blanking keeps newlines and only touches a..c.
         s = s:sub(1, a - 1) .. s:sub(a, b - 1):gsub("[^\n]", "x") .. s:sub(b)
         init = b
       end
@@ -105,6 +117,7 @@ end
 
 local function code_ranges(text, lang)
   local org = lang == "org"
+  local blocks = {} -- start of each block, for wraps_block()
   local inline = org and org_inline or md_inline
   local out = {}
   local pos, block_from = 1, nil
@@ -132,6 +145,7 @@ local function code_ranges(text, lang)
     if opens then
       flush()
       block_from = pos
+      blocks[#blocks + 1] = pos
     elseif closes then
       out[#out + 1] = { block_from, e }
       block_from = nil
@@ -165,6 +179,7 @@ local function code_ranges(text, lang)
       merged[#merged + 1] = { r[1], r[2] }
     end
   end
+  merged.blocks = blocks
   return merged
 end
 
@@ -198,9 +213,19 @@ end
 
 -- Build a mark from an opening position and the start of its closing
 -- delimiter, or return nil when it is not a valid mark.
+-- Marks never wrap a code block: a block is discussed in a comment beside it.
+local function wraps_block(code, from, to)
+  for _, b in ipairs(code.blocks or {}) do
+    if b > from and b < to then
+      return true
+    end
+  end
+  return false
+end
+
 local function make(text, code, format, kind, from, close_at, open_len, close_len, sep)
   local to = close_at + close_len - 1
-  if crosses_paragraph(text, from, to) then
+  if crosses_paragraph(text, from, to) or wraps_block(code, from, to) then
     return nil
   end
   local mark = { kind = kind, format = format, from = from, to = to, open_len = open_len, close_len = close_len }

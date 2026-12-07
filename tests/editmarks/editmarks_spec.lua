@@ -292,6 +292,13 @@ describe("editmarks", function()
       assert.are.same({ "z" }, bodies("~a~ @@+z+@@", "org"))
     end)
 
+    it("scans many unclosed org markers in linear time", function()
+      local text = string.rep(" =x", 3000) .. " @@+z+@@"
+      local start = vim.uv.hrtime()
+      assert.are.same({ "z" }, bodies(text, "org"))
+      assert.is_true((vim.uv.hrtime() - start) / 1e9 < 0.5)
+    end)
+
     it("keeps the byte before org ~code~ as written after =verbatim=", function()
       assert.are.same({ "x" }, bodies("=a=~@@+x+@@~", "org"))
     end)
@@ -311,18 +318,15 @@ describe("editmarks", function()
       assert.are.same({ "use =x=" }, bodies("@@+use =x=+@@", "org"))
     end)
 
-    -- Edits and discussions around code blocks are marks; only marks inside
-    -- code are ignored.
-    it("keeps marks that wrap whole code blocks", function()
-      local md = "@@-old example:\n```lua\nx = 1\n```\n-@@ @@>why this block?\n```\ny\n```\n<@@"
+    -- A mark never wraps a code block: discuss a block in a comment beside it.
+    it("does not let a mark wrap a code block", function()
+      assert.are.same({}, bodies("@@-old example:\n```lua\nx = 1\n```\n-@@", "markdown"))
+      assert.are.same({}, bodies("@@>(AJ) is this right?\n#+begin_src lua\nx = 1\n#+end_src\n<@@", "org"))
+      assert.are.same({}, bodies("{++a\n```\nb\n```\nc++}", "markdown", { "critic" }))
       assert.are.same(
-        { "delete", "comment" },
-        vim.tbl_map(function(m)
-          return m.kind
-        end, parser.scan(md, nil, "markdown"))
+        { "(AJ) is this right?", "x" },
+        bodies("@@>(AJ) is this right?<@@\n#+begin_src lua\nx = 1\n#+end_src\n@@+x+@@", "org")
       )
-      local org = "@@>(AJ) is this right?\n#+begin_src lua\nx = 1\n#+end_src\n<@@"
-      assert.are.equal(1, #parser.scan(org, nil, "org"))
     end)
 
     it("skips CriticMarkup in code too", function()
