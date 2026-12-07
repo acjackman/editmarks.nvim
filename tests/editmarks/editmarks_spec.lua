@@ -199,6 +199,165 @@ describe("editmarks", function()
     end)
   end)
 
+  describe("marks inside code", function()
+    local parser = require("editmarks.parser")
+
+    local function bodies(text, lang, formats)
+      local out = {}
+      for _, m in ipairs(parser.scan(text, formats, lang)) do
+        out[#out + 1] = parser.parts(text, m).body
+      end
+      return out
+    end
+
+    it("skips org blocks of any kind, case-insensitively", function()
+      local text = table.concat({
+        "@@+a+@@",
+        "#+begin_src lua",
+        "x = '@@+b+@@'",
+        "#+end_src",
+        "  #+BEGIN_EXAMPLE",
+        "@@>c<@@",
+        "  #+END_EXAMPLE",
+        "#+begin_verbatim",
+        "@@-d-@@",
+        "#+end_verbatim",
+        "@@+e+@@",
+      }, "\n")
+      assert.are.same({ "a", "e" }, bodies(text, "org"))
+    end)
+
+    it("skips org =verbatim= and ~code~", function()
+      assert.are.same({ "z" }, bodies("use =@@>q<@@= or ~@@~a|b~@@~ @@+z+@@", "org"))
+      assert.are.same({}, bodies("(=@@+a+@@=) -~@@-b-@@~ '=@@+c+@@='", "org"))
+    end)
+
+    it("does not take a mark's own ~ for org ~code~", function()
+      assert.are.same({ "a|b", "c|d" }, bodies("@@~a|b~@@ and @@~c|d~@@", "org"))
+      assert.are.same({ "a|b" }, bodies("x @@~a|b~@@ y~", "org"))
+    end)
+
+    it("needs space, line start or -({'\" before org emphasis", function()
+      assert.are.same({ "a" }, bodies("x=@@+a+@@=", "org"))
+    end)
+
+    it("does not apply org rules to markdown or markdown rules to org", function()
+      assert.are.same({ "a" }, bodies("=@@+a+@@=", "markdown"))
+      assert.are.same({ "a" }, bodies("`@@+a+@@`", "org"))
+    end)
+
+    it("skips markdown fences", function()
+      local text = table.concat({
+        "@@+a+@@",
+        "```org",
+        "@@+b+@@",
+        "```",
+        "  ~~~",
+        "@@~c|d~@@",
+        "  ~~~",
+        "@@+e+@@",
+      }, "\n")
+      assert.are.same({ "a", "e" }, bodies(text, "markdown"))
+    end)
+
+    it("skips markdown code spans of any backtick length", function()
+      assert.are.same({ "z" }, bodies("`@@>q<@@` ``@@~a|b~@@ ` x`` @@+z+@@", "markdown"))
+    end)
+
+    it("follows markdown code spans across lines, not blank lines", function()
+      assert.are.same({ "z" }, bodies("`a\n@@+x+@@\nb` @@+z+@@", "markdown"))
+      assert.are.same({ "x", "y" }, bodies("`a\n\n@@+x+@@ @@+y+@@", "markdown"))
+    end)
+
+    it("follows org code across one line break, not two", function()
+      assert.are.same({ "z" }, bodies("=a\n@@+x+@@= @@+z+@@", "org"))
+      assert.are.same({ "x", "z" }, bodies("~a\nb\n@@+x+@@~ @@+z+@@", "org"))
+      assert.are.same({ "x" }, bodies("=a\n\n@@+x+@@=", "org"))
+    end)
+
+    it("never closes a mark inside code", function()
+      assert.are.same({}, bodies("@@+a\n```\n@@+b+@@\n```", "markdown"))
+      assert.are.same({}, bodies("{++a\n```\n{++b++}\n```", "markdown", { "critic" }))
+      assert.are.same({ "a `+@@` b" }, bodies("@@+a `+@@` b+@@", "markdown"))
+    end)
+
+    it("reads org =verbatim= before ~code~", function()
+      assert.are.same({}, bodies("=a ~b= ~@@+x+@@~", "org"))
+    end)
+
+    it("closes org code only on a marker org would close on", function()
+      -- The ~ in "@@~a" and "b~@@" is followed by a letter or @, so it does not close.
+      assert.are.same({}, bodies("~@@~a|b~@@ @@+x+@@~", "org"))
+      assert.are.same({ "z" }, bodies("=@@+x+@@ a=b=, @@+z+@@", "org"))
+      assert.are.same({ "z" }, bodies("~a~ @@+z+@@", "org"))
+    end)
+
+    it("scans many unclosed org markers in linear time", function()
+      local text = string.rep(" =x", 3000) .. " @@+z+@@"
+      local start = vim.uv.hrtime()
+      assert.are.same({ "z" }, bodies(text, "org"))
+      assert.is_true((vim.uv.hrtime() - start) / 1e9 < 0.5)
+    end)
+
+    it("keeps the byte before org ~code~ as written after =verbatim=", function()
+      assert.are.same({ "x" }, bodies("=a=~@@+x+@@~", "org"))
+    end)
+
+    it("does not split a typo on a separator inside code", function()
+      local text = "@@~`a|b`|new~@@"
+      local m = parser.scan(text, nil, "markdown")[1]
+      assert.are.same("`a|b`", parser.parts(text, m).old)
+    end)
+
+    it("does not close a code span on a shorter backtick run", function()
+      assert.are.same({ "x" }, bodies("before ``@@+x+@@`", "markdown"))
+    end)
+
+    it("keeps marks that contain code", function()
+      assert.are.same({ "use `x`" }, bodies("@@+use `x`+@@", "markdown"))
+      assert.are.same({ "use =x=" }, bodies("@@+use =x=+@@", "org"))
+    end)
+
+    -- A mark never wraps a code block: discuss a block in a comment beside it.
+    it("does not let a mark wrap a code block", function()
+      assert.are.same({}, bodies("@@-old example:\n```lua\nx = 1\n```\n-@@", "markdown"))
+      assert.are.same({}, bodies("@@>(AJ) is this right?\n#+begin_src lua\nx = 1\n#+end_src\n<@@", "org"))
+      assert.are.same({}, bodies("{++a\n```\nb\n```\nc++}", "markdown", { "critic" }))
+      assert.are.same(
+        { "(AJ) is this right?", "x" },
+        bodies("@@>(AJ) is this right?<@@\n#+begin_src lua\nx = 1\n#+end_src\n@@+x+@@", "org")
+      )
+    end)
+
+    it("skips CriticMarkup in code too", function()
+      assert.are.same({ "b" }, bodies("`{++a++}` {++b++}", "markdown", { "critic" }))
+    end)
+
+    it("leaves code alone in buffers", function()
+      em.setup({ filetypes = { "org", "markdown" } })
+      local md = { "Syntax: `@@>question<@@` and `@@~old|new~@@`.", "```", "@@+x+@@", "```", "@@+real+@@" }
+      set_buf(md)
+      vim.bo.filetype = "markdown"
+      assert.are.equal(1, #em.marks())
+      assert.are.equal(1, em.accept_all())
+      assert.are.same({ md[1], md[2], md[3], md[4], "real" }, get_buf())
+
+      set_buf({ "=@@+a+@@= @@-b-@@" })
+      vim.bo.filetype = "org"
+      assert.are.equal(1, em.accept_all())
+      assert.are.same({ "=@@+a+@@= " }, get_buf())
+    end)
+
+    it("leaves code alone in directory lists", function()
+      local dir = vim.fn.tempname()
+      vim.fn.mkdir(dir, "p")
+      vim.fn.writefile({ "`@@+a+@@` @@+b+@@" }, dir .. "/n.md")
+      vim.fn.writefile({ "~@@+a+@@~ @@+b+@@" }, dir .. "/n.org")
+      assert.are.equal(1, #em.file_items(dir .. "/n.md"))
+      assert.are.equal(1, #em.file_items(dir .. "/n.org"))
+    end)
+  end)
+
   describe("CriticMarkup format", function()
     before_each(function()
       em.setup({ formats = { "universal", "critic" } })
